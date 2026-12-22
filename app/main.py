@@ -1,0 +1,89 @@
+"""MCP-MemGate FastAPI 主应用入口，管理连接池生命周期与健康检查接口。"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+
+from app import __version__
+from app.config import get_settings
+from app.infra.db import close_db, ping_db
+from app.infra.logging_conf import (
+    bind_log_context,
+    generate_trace_id,
+    get_logger,
+    reset_log_context,
+    setup_logging,
+)
+from app.infra.redis_client import close_redis, ping_redis
+
+logger = get_logger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """应用启停生命周期：初始化日志并在关闭时释放异步数据库与 Redis 连接池。"""
+    settings = get_settings()
+    setup_logging(settings.log_level)
+    logger.info(
+        "MCP-MemGate 应用启动完成",
+        extra={"extra_fields": {"env": settings.app_env, "qdrant_mode": settings.qdrant_mode}},
+    )
+    try:
+        yield
+    finally:
+        await close_redis()
+        await close_db()
+        logger.info("MCP-MemGate 连接池已安全关闭")
+
+
+app = FastAPI(
+    title="MCP-MemGate 工业设备运维 Agent 平台",
+    description="面向工业设备故障诊断与维修派单的持久化记忆与权限网关 Agent 平台",
+    version=__version__,
+    lifespan=lifespan,
+)
+
+
+@app.middleware("http")
+async def trace_context_middleware(request: Request, call_next):
+    """为每个 HTTP 请求注入并透传全链路 trace_id。"""
+    trace_id = request.headers.get("X-Trace-Id") or generate_trace_id()
+    tokens = bind_log_context(trace_id=trace_id)
+    try:
+        response = await call_next(request)
+        response.headers["X-Trace-Id"] = trace_id
+        return response
+    finally:
+        reset_log_context(tokens)
+
+
+@app.get("/health", summary="系统基础健康检查")
+async def health_check() -> dict[str, object]:
+    """检查 FastAPI、MySQL 8.0 与 Redis 实时连通状态。"""
+    mysql_ok = False
+    redis_ok = False
+    errors: dict[str, str] = {}
+
+    try:
+        mysql_ok = await ping_db()
+    except Exception as exc:
+        errors["mysql"] = str(exc)
+
+    try:
+        redis_ok = await ping_redis()
+    except Exception as exc:
+        errors["redis"] = str(exc)
+
+    status = "ok" if (mysql_ok and redis_ok) else "degraded"
+    return {
+        "status": status,
+        "version": __version__,
+        "components": {
+            "mysql": "up" if mysql_ok else "down",
+            "redis": "up" if redis_ok else "down",
+        },
+        "errors": errors,
+    }

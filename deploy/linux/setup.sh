@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# MCP-MemGate Linux 服务器原生 venv 环境初始化脚本（无需 Docker）
+set -euo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$PROJECT_DIR"
+
+echo "=== 1. 创建并激活 Python venv 虚拟环境 ==="
+python3 -m venv .venv
+# shellcheck disable=SC1091
+source .venv/bin/activate
+
+echo "=== 2. 安装 Python 依赖 ==="
+pip install --upgrade pip
+pip install -r requirements.txt
+
+echo "=== 3. 检查环境变量文件 .env ==="
+if [ ! -f ".env" ]; then
+    cp .env.example .env
+    echo "已生成 .env 模板，请编辑填入生产环境 MySQL、Redis、Qdrant 及模型 API 密钥。"
+fi
+
+mkdir -p data/qdrant logs
+
+echo "=== 初始化完成 ==="
+echo "下一步建议："
+echo "  1. 导入数据库表结构：mysql -u root -p < sql/init.sql"
+echo "  2. 确认本机 redis-server 与 Qdrant 二进制服务已启动（生产建议 QDRANT_MODE=server）"
+echo "  3. 灌入演示数据：.venv/bin/python scripts/seed_industrial_data.py"
+echo "  4. 启动 API：.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000"

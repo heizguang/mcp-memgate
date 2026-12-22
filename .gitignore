@@ -1,0 +1,34 @@
+# 严格屏蔽本地开发指南文档，严禁上传 GitHub
+mcp-memgate-工业设备运维-agent-开发指南.md
+
+# Python 虚拟环境与缓存
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+
+# 本地密钥与环境配置
+.env
+.env.local
+.env.*.local
+
+# 本地运行数据与日志（仅忽略根目录 data/ 与 logs/，保留 app/data/ 静态知识文件）
+/data/
+/logs/
+*.log
+*.rdb
+*.aof
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
