@@ -74,18 +74,18 @@ class Settings(BaseSettings):
     qdrant_collection: str = Field(default="memgate_memories", description="Qdrant 集合名称")
 
     # 大模型与 Embedding 配置（OpenAI 协议兼容）
-    llm_base_url: str = Field(default="https://api.deepseek.com/v1", description="LLM API 基地址")
+    llm_base_url: str = Field(default="https://www.autodl.art/api/v1", description="LLM API 基地址")
     llm_api_key: str = Field(default="", description="LLM API Key")
-    llm_model: str = Field(default="deepseek-chat", description="主对话与诊断模型")
-    llm_extract_model: str = Field(default="deepseek-chat", description="经验抽取轻量模型")
+    llm_model: str = Field(default="DeepSeek-V4.1-Flash", description="主对话与诊断模型")
+    llm_extract_model: str = Field(default="DeepSeek-V4.1-Flash", description="经验抽取轻量模型")
     llm_timeout_seconds: int = Field(default=60, description="LLM 请求超时时间（秒）")
 
     embedding_base_url: str = Field(
-        default="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        default="https://api.siliconflow.cn/v1",
         description="Embedding API 基地址",
     )
     embedding_api_key: str = Field(default="", description="Embedding API Key")
-    embedding_model: str = Field(default="text-embedding-v3", description="Embedding 模型名称")
+    embedding_model: str = Field(default="BAAI/bge-m3", description="Embedding 模型名称")
     embedding_dims: int = Field(default=1024, description="向量维度")
 
     # Agent 编排与审批默认参数
