@@ -7,7 +7,11 @@ import logging
 import uuid
 from pathlib import Path
 
+import httpx
+from sqlalchemy import func, select
+
 from app.config import get_settings
+from app.infra.db import close_db, get_session_factory, ping_db
 from app.infra.logging_conf import (
     JsonLogFormatter,
     bind_log_context,
@@ -21,7 +25,8 @@ from app.infra.redis_client import (
     close_redis,
     ping_redis,
 )
-from app.models.orm import Base
+from app.main import app
+from app.models.orm import Base, Device, DeviceMetric, McpToolPolicy, User
 from scripts.seed_industrial_data import generate_colloquial_dataset
 
 
@@ -135,3 +140,34 @@ async def test_redis_lock_rate_limiter_and_session_store() -> None:
         await store.clear("plant_a", sess_id)
     finally:
         await close_redis()
+
+
+async def test_mysql_seed_data_and_health_endpoint() -> None:
+    """验证 MySQL 种子数据完整入库且 FastAPI /health 返回 MySQL + Redis 双通。"""
+    try:
+        assert await ping_db() is True
+
+        factory = get_session_factory()
+        async with factory() as session:
+            policy_cnt = await session.scalar(select(func.count()).select_from(McpToolPolicy))
+            user_cnt = await session.scalar(select(func.count()).select_from(User))
+            device_cnt = await session.scalar(select(func.count()).select_from(Device))
+            metric_cnt = await session.scalar(select(func.count()).select_from(DeviceMetric))
+
+        assert policy_cnt == 6
+        assert user_cnt == 6
+        assert device_cnt == 20
+        assert metric_cnt is not None and metric_cnt >= 500
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/health")
+
+        assert resp.status_code == 200
+        assert resp.headers.get("X-Trace-Id", "").startswith("tr-")
+        body = resp.json()
+        assert body["status"] == "ok"
+        assert body["components"] == {"mysql": "up", "redis": "up"}
+    finally:
+        await close_redis()
+        await close_db()
