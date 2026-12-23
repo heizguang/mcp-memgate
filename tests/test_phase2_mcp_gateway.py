@@ -287,6 +287,7 @@ async def test_l1_idempotency_and_worker_executor() -> None:
     async def _mock_enqueue(exec_id: str, tool_name: str, tr_id: str) -> None:
         enqueued_jobs.append((exec_id, tool_name, tr_id))
 
+    prev_cb = policy_engine._enqueue_callback
     policy_engine.set_enqueue_callback(_mock_enqueue)
     ctx = GatewayContext(
         tenant_id="plant_a",
@@ -348,7 +349,7 @@ async def test_l1_idempotency_and_worker_executor() -> None:
         assert second_ticket["idempotent_reused"] is True
         assert first_ticket["ticket_no"] == second_ticket["ticket_no"]
     finally:
-        policy_engine.set_enqueue_callback(None)
+        policy_engine.set_enqueue_callback(prev_cb)
         await get_redis_client().delete(f"memgate:rl:plant_a:{test_user_id}:create_maintenance_ticket")
         await _cleanup_records(trace_ids=[trace_id], session_ids=[sess_id])
         await close_redis()

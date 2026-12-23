@@ -21,11 +21,12 @@ from app.mcp_gateway.tools.shutdown_notify import (
     request_spare_parts_purchase,
 )
 from app.mcp_gateway.tools.ticket_ops import create_maintenance_ticket
+from app.workers.tasks import enqueue_tool_execution
 
 logger = get_logger(__name__)
 
-# 全局策略引擎与 FastMCP 网关实例
-policy_engine = PolicyEngine()
+# 全局策略引擎与 FastMCP 网关实例（默认挂载 ARQ 异步任务入队回调）
+policy_engine = PolicyEngine(enqueue_callback=enqueue_tool_execution)
 mcp = FastMCP(
     name="MCP-MemGate 工业设备运维权限网关",
     instructions=(

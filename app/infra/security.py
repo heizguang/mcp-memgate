@@ -32,11 +32,13 @@ _SENSITIVE_KEY_PATTERNS = (
 # 审计字符串值内的常见 PII/密钥正则脱敏
 _PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
 _PRIVATE_IP_RE = re.compile(
-    r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+    r"(?<![0-9.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
     r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
-    r"192\.168\.\d{1,3}\.\d{1,3})\b"
+    r"192\.168\.\d{1,3}\.\d{1,3})(?![0-9.])"
 )
-_SECRET_TOKEN_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,})\b")
+_SECRET_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{12,}|pk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,})(?![A-Za-z0-9_-])"
+)
 
 
 class AuthError(ValueError):

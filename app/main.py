@@ -18,13 +18,15 @@ from app.infra.logging_conf import (
     setup_logging,
 )
 from app.infra.redis_client import close_redis, ping_redis
+from app.memory.mem0_adapter import close_mem0_adapter
+from app.workers.tasks import close_arq_pool
 
 logger = get_logger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """应用启停生命周期：初始化日志并在关闭时释放异步数据库与 Redis 连接池。"""
+    """应用启停生命周期：初始化日志并在关闭时释放异步数据库、Redis、ARQ 与 Mem0 资源。"""
     settings = get_settings()
     setup_logging(settings.log_level)
     logger.info(
@@ -34,9 +36,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await close_arq_pool()
         await close_redis()
         await close_db()
-        logger.info("MCP-MemGate 连接池已安全关闭")
+        close_mem0_adapter()
+        logger.info("MCP-MemGate 连接池与向量库资源已安全关闭")
 
 
 app = FastAPI(
