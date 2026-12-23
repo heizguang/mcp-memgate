@@ -7,7 +7,7 @@ import logging
 import sys
 import uuid
 from contextvars import ContextVar, Token
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 # 全链路追踪上下文变量，支持异步协程间自动隔离与透传
@@ -55,7 +55,7 @@ class JsonLogFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
-            "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname,
             "logger": record.name,
             "trace_id": getattr(record, "trace_id", None) or trace_id_var.get(),

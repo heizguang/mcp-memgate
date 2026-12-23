@@ -348,7 +348,7 @@ async def main() -> None:
 
     try:
         db_ok = await ping_db()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.error(
             "连接 MySQL 失败，请先确认 .env 中的数据库账号密码已配置并已执行 sql/init.sql",
             extra={"extra_fields": {"error": str(exc)}},

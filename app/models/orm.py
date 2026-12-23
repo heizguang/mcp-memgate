@@ -7,12 +7,12 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Date,
     Enum,
     Index,
     Integer,
-    JSON,
     Numeric,
     SmallInteger,
     String,

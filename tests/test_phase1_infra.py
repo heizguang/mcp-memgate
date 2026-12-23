@@ -1,0 +1,137 @@
+"""阶段一基础设施单元测试：配置中心、ORM 九表结构、JSON 日志与 Redis 并发原语。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from pathlib import Path
+
+from app.config import get_settings
+from app.infra.logging_conf import (
+    JsonLogFormatter,
+    bind_log_context,
+    generate_trace_id,
+    reset_log_context,
+)
+from app.infra.redis_client import (
+    SessionLock,
+    ShortTermSessionStore,
+    SlidingWindowRateLimiter,
+    close_redis,
+    ping_redis,
+)
+from app.models.orm import Base
+from scripts.seed_industrial_data import generate_colloquial_dataset
+
+
+def test_orm_contains_all_nine_tables() -> None:
+    """确认 ORM 完整覆盖 6 张治理底座表 + 3 张工业运维业务表。"""
+    expected = {
+        "users",
+        "mcp_tool_policies",
+        "tool_executions",
+        "approval_requests",
+        "memory_candidates",
+        "audit_logs",
+        "devices",
+        "device_metrics",
+        "maintenance_tickets",
+    }
+    assert set(Base.metadata.tables.keys()) == expected
+
+
+def test_json_log_formatter_includes_trace_context() -> None:
+    """确认结构化日志器能透传 trace_id / tenant_id / user_id 并正确输出中文。"""
+    trace_id = generate_trace_id()
+    tokens = bind_log_context(trace_id=trace_id, tenant_id="plant_a", user_id="u_operator_a")
+    try:
+        formatter = JsonLogFormatter()
+        record = logging.LogRecord(
+            name="test.logger",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg="测试工业设备告警审计日志",
+            args=(),
+            exc_info=None,
+        )
+        raw = formatter.format(record)
+        payload = json.loads(raw)
+        assert payload["trace_id"] == trace_id
+        assert payload["tenant_id"] == "plant_a"
+        assert payload["user_id"] == "u_operator_a"
+        assert payload["message"] == "测试工业设备告警审计日志"
+    finally:
+        reset_log_context(tokens)
+
+
+def test_settings_mysql_url_and_qdrant_path() -> None:
+    """确认配置中心生成的异步 MySQL URL 与 Qdrant 路径格式正确。"""
+    settings = get_settings()
+    assert settings.mysql_async_url.startswith("mysql+aiomysql://")
+    assert settings.qdrant_resolved_local_path.is_absolute()
+
+
+def test_generate_colloquial_dataset_100(tmp_path: Path) -> None:
+    """确认口语化维修样本生成器产出 90 条正常记录 + 10 条敏感信息对抗记录。"""
+    out = tmp_path / "colloquial_100.jsonl"
+    count = generate_colloquial_dataset(out)
+    assert count == 100
+    lines = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 100
+    assert sum(1 for item in lines if item["contains_pii"]) == 10
+    assert sum(1 for item in lines if not item["contains_pii"]) == 90
+
+
+async def test_redis_lock_rate_limiter_and_session_store() -> None:
+    """验证本地 Redis 连通性、Lua 防重入锁、ZSET 滑动窗口限流与短期会话滑窗。"""
+    try:
+        assert await ping_redis() is True
+
+        # 1. 分布式锁防重入校验
+        sess_id = f"pytest-{uuid.uuid4().hex[:8]}"
+        lock1 = SessionLock(sess_id, ttl_seconds=10)
+        lock2 = SessionLock(sess_id, ttl_seconds=10)
+        assert await lock1.acquire() is True
+        assert await lock2.acquire() is False
+        # 锁2 不能误释放锁1
+        assert await lock2.release() is False
+        assert await lock1.release() is True
+        # 释放后锁2 可以重新获取
+        assert await lock2.acquire() is True
+        assert await lock2.release() is True
+
+        # 2. ZSET 滑动窗口限流校验
+        limiter = SlidingWindowRateLimiter()
+        tool = f"test_tool_{uuid.uuid4().hex[:6]}"
+        for i in range(1, 4):
+            allowed, cnt = await limiter.check_and_record(
+                tenant_id="plant_a",
+                user_id="u_test",
+                tool_name=tool,
+                limit_per_min=3,
+            )
+            assert allowed is True
+            assert cnt == i
+        allowed_4th, cnt_4th = await limiter.check_and_record(
+            tenant_id="plant_a",
+            user_id="u_test",
+            tool_name=tool,
+            limit_per_min=3,
+        )
+        assert allowed_4th is False
+        assert cnt_4th == 3
+
+        # 3. 短期会话滑窗存储与裁剪
+        store = ShortTermSessionStore()
+        await store.clear("plant_a", sess_id)
+        msgs = [{"role": "user", "content": f"第{i}轮问题"} for i in range(25)]
+        await store.append_messages("plant_a", sess_id, msgs)
+        recent = await store.get_recent_messages("plant_a", sess_id)
+        assert len(recent) == 20
+        assert recent[0]["content"] == "第5轮问题"
+        assert recent[-1]["content"] == "第24轮问题"
+        await store.clear("plant_a", sess_id)
+    finally:
+        await close_redis()

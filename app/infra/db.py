@@ -63,9 +63,8 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
 async def db_transaction() -> AsyncIterator[AsyncSession]:
     """显式事务上下文：正常退出自动提交，异常自动回滚。"""
     factory = get_session_factory()
-    async with factory() as session:
-        async with session.begin():
-            yield session
+    async with factory() as session, session.begin():
+        yield session
 
 
 async def ping_db() -> bool:

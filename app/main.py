@@ -69,12 +69,12 @@ async def health_check() -> dict[str, object]:
 
     try:
         mysql_ok = await ping_db()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         errors["mysql"] = str(exc)
 
     try:
         redis_ok = await ping_redis()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         errors["redis"] = str(exc)
 
     status = "ok" if (mysql_ok and redis_ok) else "degraded"
