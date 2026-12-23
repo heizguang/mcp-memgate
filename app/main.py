@@ -1,4 +1,4 @@
-"""MCP-MemGate FastAPI 主应用入口，管理连接池生命周期与健康检查接口。"""
+"""MCP-MemGate FastAPI 主应用入口：管理连接池生命周期、全链路追踪、业务路由与演示前端。"""
 
 from __future__ import annotations
 
@@ -6,9 +6,16 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 
 from app import __version__
-from app.config import get_settings
+from app.api.approvals import router as approvals_router
+from app.api.audit import router as audit_router
+from app.api.auth import router as auth_router
+from app.api.chat import router as chat_router
+from app.api.memories import router as memories_router
+from app.config import PROJECT_ROOT, get_settings
 from app.infra.db import close_db, ping_db
 from app.infra.logging_conf import (
     bind_log_context,
@@ -22,6 +29,7 @@ from app.memory.mem0_adapter import close_mem0_adapter
 from app.workers.tasks import close_arq_pool
 
 logger = get_logger(__name__)
+_FRONTEND_INDEX = PROJECT_ROOT / "frontend" / "index.html"
 
 
 @asynccontextmanager
@@ -50,6 +58,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 
 @app.middleware("http")
 async def trace_context_middleware(request: Request, call_next):
@@ -62,6 +78,22 @@ async def trace_context_middleware(request: Request, call_next):
         return response
     finally:
         reset_log_context(tokens)
+
+
+# 注册业务路由
+app.include_router(auth_router)
+app.include_router(chat_router)
+app.include_router(approvals_router)
+app.include_router(memories_router)
+app.include_router(audit_router)
+
+
+@app.get("/", include_in_schema=False)
+async def serve_console():
+    """提供轻量中文单页工业运维演示控制台。"""
+    if _FRONTEND_INDEX.exists():
+        return FileResponse(_FRONTEND_INDEX)
+    return JSONResponse({"message": "MCP-MemGate API 运行中，接口文档请访问 /docs"})
 
 
 @app.get("/health", summary="系统基础健康检查")

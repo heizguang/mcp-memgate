@@ -314,6 +314,8 @@ class MemoryStagingService:
                     decision=audit_decision,
                     detail_json=audit_detail,
                 )
+                await session.flush()
+                await session.refresh(candidate)
             return candidate
         except IntegrityError:
             factory = get_session_factory()
