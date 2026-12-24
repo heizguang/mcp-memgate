@@ -6,7 +6,9 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$PROJECT_DIR"
 
 echo "=== 1. 创建并激活 Python venv 虚拟环境 ==="
-python3 -m venv .venv
+PYTHON_BIN="$(command -v python3.12 || command -v python3.11 || command -v python3)"
+echo "使用 Python 解释器：$PYTHON_BIN ($("$PYTHON_BIN" --version))"
+"$PYTHON_BIN" -m venv .venv
 # shellcheck disable=SC1091
 source .venv/bin/activate
 

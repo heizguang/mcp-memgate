@@ -1,0 +1,17 @@
+[Unit]
+Description=MCP-MemGate ARQ 异步任务队列 Worker（派单/记忆抽取/过期审批扫描）
+After=network.target mysql.service redis-server.service
+Wants=mysql.service redis-server.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/mcp-memgate
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/mcp-memgate/.venv/bin/arq app.workers.arq_worker.WorkerSettings
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=MCP-MemGate FastMCP 工业设备运维权限网关 (Streamable HTTP)
+After=network.target mysql.service redis-server.service
+Wants=mysql.service redis-server.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/mcp-memgate
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/mcp-memgate/.venv/bin/python -m app.mcp_gateway.server
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
