@@ -1,0 +1,16 @@
+[Unit]
+Description=MCP-MemGate 临时 HTTPS 域名隧道 (Serveo SSH Reverse Tunnel)
+After=network-online.target mcp-memgate-api.service
+Wants=network-online.target mcp-memgate-api.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/mcp-memgate
+ExecStart=/usr/bin/ssh -T -i /opt/mcp-memgate/.ssh_serveo_ed25519 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 80:127.0.0.1:8000 serveo.net
+Restart=always
+RestartSec=5
+StandardOutput=append:/opt/mcp-memgate/logs/serveo.log
+StandardError=append:/opt/mcp-memgate/logs/serveo.log
+
+[Install]
+WantedBy=multi-user.target

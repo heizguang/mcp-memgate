@@ -2,6 +2,15 @@
 
 基于 **FastMCP 4.2 + Mem0 2.2 + FastAPI + MySQL 8.0 + Redis + ARQ** 构建的企业级工业设备故障诊断与维修派单 Agent 平台，面向本地 Windows 与 Linux 服务器原生 `venv` 部署（无需 Docker）。
 
+## 在线演示访问地址
+
+- **在线中文控制台（临时 HTTPS 域名）**：https://3bf4ff0fa1192ea7-120-48-136-242.serveousercontent.com
+- **API 交互文档（Swagger）**：https://3bf4ff0fa1192ea7-120-48-136-242.serveousercontent.com/docs
+- **健康检查接口**：https://3bf4ff0fa1192ea7-120-48-136-242.serveousercontent.com/health
+- **固定备用直连地址（公网 IP，重启不变）**：http://120.48.136.242:8000
+
+> 演示提示：进入页面后点击右上角下拉框即可一键切换角色（`巡检员小王 viewer` / `维修工老李 operator` / `车间主管张工 admin` / `二厂维修老赵 plant_b`），体验三层数据分流、RBAC 动态裁剪、L2 高危审批挂起恢复、Mem0 持久化记忆与 PII 拦截、以及全链路审计回放。
+
 ## 一、核心能力与业务闭环
 
 1. **三层数据分流检索**
