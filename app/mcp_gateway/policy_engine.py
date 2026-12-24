@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import get_settings
 from app.infra.db import db_transaction, get_session_factory
 from app.infra.logging_conf import get_logger
-from app.infra.redis_client import SlidingWindowRateLimiter
+from app.infra.redis_client import SlidingWindowRateLimiter, get_redis_client
 from app.infra.security import compute_idempotency_key, sanitize_args_for_audit
 from app.mcp_gateway.audit import add_audit_log, write_audit_standalone
 from app.mcp_gateway.context import GatewayContext
@@ -287,7 +287,39 @@ class PolicyEngine:
         await self._assert_device_belongs_to_tenant(ctx, tool_name, args, start_perf)
 
         idem_key = self._resolve_idempotency_key(ctx, tool_name, args)
+        idem_cache_key = f"memgate:idem:{ctx.tenant_id}:{idem_key}"
         safe_args = sanitize_args_for_audit(args)
+
+        # Redis 幂等快路径：高并发重复请求优先命中 Redis 缓存直接复放，减轻 MySQL 唯一索引锁竞争
+        redis_cli = get_redis_client()
+        cached_exec_id = await redis_cli.get(idem_cache_key)
+        if cached_exec_id:
+            await write_audit_standalone(
+                trace_id=ctx.trace_id,
+                tenant_id=ctx.tenant_id,
+                user_id=ctx.user_id,
+                action_type="TOOL_CALL",
+                target=tool_name,
+                decision=AuditDecision.ALLOW,
+                detail_json={
+                    "risk_level": policy.risk_level,
+                    "execution_id": cached_exec_id,
+                    "idempotency_key": idem_key,
+                    "idempotent_replay": True,
+                    "replay_source": "redis_fast_path",
+                },
+                latency_ms=int((time.perf_counter() - start_perf) * 1000),
+            )
+            return {
+                "status": ExecutionStatus.QUEUED.value,
+                "risk_level": RiskLevel.L1_WRITE.value,
+                "execution_id": cached_exec_id,
+                "idempotency_key": idem_key,
+                "replayed": True,
+                "result": None,
+                "message": "命中幂等防重快路径，未重复创建任务，已返回原有执行流水号",
+            }
+
         execution_id = f"exec-{uuid.uuid4().hex[:16]}"
         elapsed = int((time.perf_counter() - start_perf) * 1000)
 
@@ -334,6 +366,7 @@ class PolicyEngine:
                 )
             if existing is None:
                 raise
+            await redis_cli.set(idem_cache_key, existing.execution_id, ex=120)
             await write_audit_standalone(
                 trace_id=ctx.trace_id,
                 tenant_id=ctx.tenant_id,
@@ -364,7 +397,8 @@ class PolicyEngine:
                 "message": "命中幂等防重约束，未重复创建任务，已返回原有执行流水号",
             }
 
-        # 投递异步队列（阶段三挂载 ARQ Worker 回调）
+        # 写入 Redis 幂等快路径（TTL 120 秒）并投递异步队列（阶段三挂载 ARQ Worker 回调）
+        await redis_cli.set(idem_cache_key, execution_id, ex=120)
         enqueued = False
         if self._enqueue_callback is not None:
             await self._enqueue_callback(execution_id, tool_name, ctx.trace_id)

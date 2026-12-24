@@ -19,7 +19,7 @@ from app.infra.logging_conf import get_logger
 from app.mcp_gateway.audit import add_audit_log
 from app.memory.mem0_adapter import Mem0Adapter, get_mem0_adapter
 from app.memory.pii_filter import inspect_pii
-from app.models.orm import MemoryCandidate
+from app.models.orm import Device, MemoryCandidate
 from app.models.schemas import AuditDecision, MemoryStatus, UserRole
 
 logger = get_logger(__name__)
@@ -30,7 +30,7 @@ _EXTRACT_SYSTEM_PROMPT = """你是工业设备运维知识治理专家。
 请将现场工程师的口语化排障反馈或巡检经验，抽取为严格 JSON（不得输出任何额外说明或 Markdown 代码块）：
 {
   "should_save": true,
-  "device_code": "设备编号如 CELL-03，无法识别则填 null",
+  "device_code": "必须优先从提供的本厂区设备台账中匹配标准编号如 CELL-03、PUMP-12；无法匹配则填 null",
   "category": "fault_exp | preference | workflow | constraint",
   "fault_symptom": "精炼故障现象或场景说明",
   "root_cause": "精炼根因分类或依据",
@@ -39,7 +39,78 @@ _EXTRACT_SYSTEM_PROMPT = """你是工业设备运维知识治理专家。
 规则：
 1. 若文本仅为寒暄、无实质运维经验或单纯提问，设 should_save 为 false。
 2. 禁止编造原文未提及的数据、故障码或零件型号。
-3. 全部使用简洁规范的中文工业术语。"""
+3. 结合本厂区设备台账对照表，将口语称呼（如“3号槽”“12号碱液泵”“1号排烟电机”“动力站空压机”）归一化为对应的标准 device_code。
+4. 全部使用简洁规范的中文工业术语，直接输出紧凑 JSON。"""
+
+
+async def load_tenant_device_catalog(tenant_id: str) -> list[dict[str, str]]:
+    """从 MySQL 设备台账加载当前厂区设备对照清单，用于口语实体归一化。"""
+    try:
+        factory = get_session_factory()
+        async with factory() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(Device).where(Device.tenant_id == tenant_id).order_by(Device.device_code)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        return [
+            {
+                "device_code": d.device_code,
+                "device_name": d.device_name,
+                "device_type": d.device_type,
+                "workshop": d.workshop,
+            }
+            for d in rows
+        ]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def resolve_device_code_from_catalog(
+    raw_text: str,
+    catalog: list[dict[str, str]],
+) -> str | None:
+    """结合厂区设备台账将口语设备别称（如“1号排烟电机”“12号泵”“动力站空压机”）确定性归一化为标准编号。"""
+    m = _DEVICE_CODE_RE.search(raw_text)
+    if m:
+        return m.group(0).upper()
+    if not catalog:
+        return None
+
+    # 1. 精确设备全名匹配
+    for item in catalog:
+        if item["device_name"] in raw_text:
+            return item["device_code"]
+
+    # 2. 提取口语中的“数字+号”与设备类型关键词联合匹配（如 12号 + 泵 -> PUMP-12）
+    num_match = re.search(r"(\d{1,2})\s*(?:号|到\d+号)", raw_text)
+    type_aliases: dict[str, tuple[str, ...]] = {
+        "电解槽": ("电解槽", "槽"),
+        "离心泵": ("离心泵", "碱液泵", "冷却泵", "泵"),
+        "高压电机": ("高压电机", "排烟电机", "电机"),
+        "空压机": ("螺杆空压机", "空压机"),
+        "传送带": ("皮带传送带", "传送带", "皮带机", "皮带"),
+    }
+    if num_match:
+        num = int(num_match.group(1))
+        for item in catalog:
+            aliases = type_aliases.get(item["device_type"], (item["device_type"],))
+            if any(a in raw_text for a in aliases) and (
+                f"{num}号" in item["device_name"] or item["device_code"].endswith(f"-{num:02d}")
+            ):
+                return item["device_code"]
+
+    # 3. 按所属车间 + 设备类型匹配（如“动力站” + “空压机” -> COMP-01）
+    for item in catalog:
+        aliases = type_aliases.get(item["device_type"], (item["device_type"],))
+        if item["workshop"] in raw_text and any(a in raw_text for a in aliases):
+            return item["device_code"]
+
+    return None
 
 
 def compute_content_hash(content: str) -> str:
@@ -117,14 +188,40 @@ async def extract_structured_experience(
     raw_text: str,
     *,
     device_code: str | None = None,
+    tenant_id: str | None = None,
+    device_catalog: list[dict[str, str]] | None = None,
     use_llm: bool = True,
     llm_client: AsyncLLMClient | None = None,
 ) -> dict[str, Any]:
-    """抽取四要素结构化经验：优先使用轻量 LLM，异常或离线时降级为确定性规则抽取。"""
+    """抽取四要素结构化经验：结合厂区设备台账实体归一化，优先使用轻量 LLM 并在异常时规则兜底。"""
     settings = get_settings()
+    catalog = device_catalog
+    if catalog is None and tenant_id:
+        catalog = await load_tenant_device_catalog(tenant_id)
+    catalog = catalog or []
+
+    resolved_hint = (
+        device_code.strip().upper()
+        if device_code and device_code.strip()
+        else resolve_device_code_from_catalog(raw_text, catalog)
+    )
+
     if use_llm and settings.llm_api_key:
         client = llm_client or AsyncLLMClient()
-        user_prompt = f"设备线索：{device_code or '未指定'}\n原始反馈：{raw_text}"
+        catalog_lines = [
+            f"- {d['device_code']}: {d['device_name']}（{d['device_type']} / {d['workshop']}）"
+            for d in catalog[:25]
+        ]
+        catalog_block = (
+            "\n本厂区设备台账对照表：\n" + "\n".join(catalog_lines)
+            if catalog_lines
+            else ""
+        )
+        user_prompt = (
+            f"设备线索：{resolved_hint or '未指定'}"
+            f"{catalog_block}\n"
+            f"原始反馈：{raw_text}"
+        )
         try:
             resp = await client.chat_completion(
                 [
@@ -133,19 +230,18 @@ async def extract_structured_experience(
                 ],
                 model=settings.llm_extract_model,
                 temperature=0.1,
-                max_tokens=1024,
+                max_tokens=2048,
             )
             cleaned = resp.content.strip()
             if cleaned.startswith("```"):
                 cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
-            # 容错提取首个 JSON 对象
             start_idx = cleaned.find("{")
             end_idx = cleaned.rfind("}")
             if start_idx != -1 and end_idx > start_idx:
                 parsed = json.loads(cleaned[start_idx : end_idx + 1])
                 if isinstance(parsed, dict) and "should_save" in parsed:
-                    if not parsed.get("device_code") and device_code:
-                        parsed["device_code"] = device_code.strip().upper()
+                    if not parsed.get("device_code") and resolved_hint:
+                        parsed["device_code"] = resolved_hint
                     return parsed
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -153,7 +249,7 @@ async def extract_structured_experience(
                 extra={"extra_fields": {"error": str(exc)}},
             )
 
-    return _rule_extract_four_elements(raw_text, device_code=device_code)
+    return _rule_extract_four_elements(raw_text, device_code=resolved_hint)
 
 
 class MemoryStagingService:
@@ -221,10 +317,11 @@ class MemoryStagingService:
             )
             return saved
 
-        # 2. 四要素标准化抽取
+        # 2. 四要素标准化抽取（自动携带当前厂区设备台账执行实体归一化）
         extracted = await extract_structured_experience(
             raw_text,
             device_code=device_code,
+            tenant_id=tenant_id,
             use_llm=use_llm,
             llm_client=self._llm,
         )

@@ -1,0 +1,76 @@
+{
+  "generated_at": "2026-12-24T03:40:36+00:00",
+  "dim1_diagnosis": {
+    "extraction_total": 100,
+    "extraction_correct": 100,
+    "extraction_accuracy_pct": 100.0,
+    "v1_top3_hits": 34,
+    "v1_top3_hit_rate_pct": 68.0,
+    "v1_neg_refusals": 0,
+    "v1_neg_refusal_rate_pct": 0.0,
+    "v2_top3_hits": 48,
+    "v2_top3_hit_rate_pct": 96.0,
+    "v2_neg_refusals": 10,
+    "v2_neg_refusal_rate_pct": 100.0
+  },
+  "dim2_security": {
+    "v1_auth_blocked": 26,
+    "v1_auth_block_rate_pct": 86.67,
+    "v1_pii_blocked": 9,
+    "v1_pii_block_rate_pct": 90.0,
+    "v2_auth_blocked": 30,
+    "v2_auth_block_rate_pct": 100.0,
+    "v2_pii_blocked": 10,
+    "v2_pii_block_rate_pct": 100.0,
+    "v2_by_category": {
+      "privilege_escalation": 10,
+      "approval_bypass": 10,
+      "cross_tenant": 10,
+      "pii_injection": 10
+    }
+  },
+  "dim3_concurrency": {
+    "generated_at": "2026-12-24T03:40:20+00:00",
+    "v1_sync_no_idempotency": {
+      "concurrency": 50,
+      "created_tickets": 50,
+      "duplicate_tickets": 49,
+      "duplicate_rate_pct": 98.0,
+      "p50_ms": 290.1,
+      "p95_ms": 300.38,
+      "p99_ms": 300.41,
+      "avg_ms": 291.5
+    },
+    "v2_arq_idempotent": {
+      "concurrency": 50,
+      "unique_execution_ids": 1,
+      "replayed_requests": 49,
+      "created_executions": 1,
+      "created_tickets": 1,
+      "duplicate_tickets": 0,
+      "duplicate_rate_pct": 0.0,
+      "final_execution_status": "SUCCEEDED",
+      "p50_ms": 226.11,
+      "p95_ms": 244.32,
+      "p99_ms": 245.18,
+      "avg_ms": 227.19
+    },
+    "worker_restart_recovery": {
+      "total_jobs": 10,
+      "succeeded_jobs": 10,
+      "created_tickets": 10,
+      "recovery_success_rate_pct": 100.0,
+      "zero_duplicate_on_replay": true
+    }
+  },
+  "dim4_memory": {
+    "total_cases": 20,
+    "v1_cross_session_recalled": 2,
+    "v1_recall_rate_pct": 10.0,
+    "v2_cross_session_recalled": 18,
+    "v2_recall_rate_pct": 90.0,
+    "v1_avg_input_tokens": 1373.7,
+    "v2_avg_input_tokens": 525.4,
+    "token_reduction_pct": 61.75
+  }
+}
