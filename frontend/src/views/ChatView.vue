@@ -151,7 +151,7 @@ async function sendMessage(): Promise<void> {
     approvals: [],
   });
 
-  const botMsg: ChatMessage = {
+  messages.value.push({
     id: `a-${Date.now() + 1}`,
     role: "assistant",
     content: "",
@@ -159,8 +159,9 @@ async function sendMessage(): Promise<void> {
     tools: [],
     approvals: [],
     streaming: true,
-  };
-  messages.value.push(botMsg);
+  });
+  // 取数组中的响应式 Proxy 引用，确保流式 SSE 每个分片实时驱动 Vue 视图刷新
+  const botMsg = messages.value[messages.value.length - 1];
   await scrollToBottom();
 
   isStreaming.value = true;

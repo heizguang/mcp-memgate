@@ -4,10 +4,10 @@
 
 ## 在线演示访问地址
 
-- **在线中文控制台（临时 HTTPS 域名）**：https://3bf4ff0fa1192ea7-120-48-136-242.serveousercontent.com
-- **API 交互文档（Swagger）**：https://3bf4ff0fa1192ea7-120-48-136-242.serveousercontent.com/docs
-- **健康检查接口**：https://3bf4ff0fa1192ea7-120-48-136-242.serveousercontent.com/health
-- **固定备用直连地址（公网 IP，重启不变）**：http://120.48.136.242:8000
+- **在线 Vue 3 中文控制台（固定公网地址，长期有效）**：http://120.48.136.242:8000
+- **API 交互文档（Swagger）**：http://120.48.136.242:8000/docs
+- **健康检查接口**：http://120.48.136.242:8000/health
+- **临时 HTTPS 域名（Serveo SSH 反向隧道）**：https://455ee0011ee9b2ff-120-48-136-242.serveousercontent.com （Serveo 匿名隧道每 10 分钟自动轮换前缀；如需固定 HTTPS 子域名可将服务器 `/opt/mcp-memgate/.ssh_serveo_ed25519.pub` 公钥绑定至免费 Serveo 账号）
 
 > 演示提示：进入页面后点击右上角下拉框即可一键切换角色（`巡检员小王 viewer` / `维修工老李 operator` / `车间主管张工 admin` / `二厂维修老赵 plant_b`），体验三层数据分流、RBAC 动态裁剪、L2 高危审批挂起恢复、Mem0 持久化记忆与 PII 拦截、以及全链路审计回放。
 

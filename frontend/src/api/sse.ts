@@ -53,28 +53,39 @@ export async function streamChat({
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const frames = buffer.split("\n\n");
-    buffer = frames.pop() || "";
-
-    for (const frame of frames) {
-      const dataLine = frame
-        .split("\n")
-        .map((l) => l.trim())
-        .find((l) => l.startsWith("data:"));
+  const processFrames = (rawFrames: string[]): void => {
+    for (const frame of rawFrames) {
+      const lines = frame.split(/\r?\n/).map((l) => l.trim());
+      const eventLine = lines.find((l) => l.startsWith("event:"));
+      const dataLine = lines.find((l) => l.startsWith("data:"));
       if (!dataLine) continue;
       const rawJson = dataLine.slice(5).trim();
       if (!rawJson) continue;
       try {
         const parsed = JSON.parse(rawJson) as SSEEventPayload;
+        if (!parsed.event && eventLine) {
+          parsed.event = eventLine.slice(6).trim() as SSEEventPayload["event"];
+        }
         onEvent(parsed);
       } catch {
         // 忽略偶发非 JSON 注释帧
       }
     }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        processFrames(buffer.split(/\r?\n\r?\n/));
+      }
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+
+    const frames = buffer.split(/\r?\n\r?\n/);
+    buffer = frames.pop() || "";
+    processFrames(frames);
   }
 }
