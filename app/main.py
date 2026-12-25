@@ -1,4 +1,8 @@
-"""MCP-MemGate FastAPI 主应用入口：管理连接池生命周期、全链路追踪、业务路由与演示前端。"""
+"""MCP-MemGate FastAPI 纯 API 后端主入口（前后端分离架构）。
+
+前端 Vue 3 SPA 由 Vite 开发服务器（本地开发）或 Nginx（Linux 生产）独立托管，
+后端仅对外暴露 REST API、SSE 流式接口与 OpenAPI/Swagger 文档。
+"""
 
 from __future__ import annotations
 
@@ -7,15 +11,15 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
 
 from app import __version__
 from app.api.approvals import router as approvals_router
 from app.api.audit import router as audit_router
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
+from app.api.devices import router as devices_router
 from app.api.memories import router as memories_router
-from app.config import PROJECT_ROOT, get_settings
+from app.config import get_settings
 from app.infra.db import close_db, ping_db
 from app.infra.logging_conf import (
     bind_log_context,
@@ -29,7 +33,6 @@ from app.memory.mem0_adapter import close_mem0_adapter
 from app.workers.tasks import close_arq_pool
 
 logger = get_logger(__name__)
-_FRONTEND_INDEX = PROJECT_ROOT / "frontend" / "index.html"
 
 
 @asynccontextmanager
@@ -38,7 +41,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     setup_logging(settings.log_level)
     logger.info(
-        "MCP-MemGate 应用启动完成",
+        "MCP-MemGate 纯 API 后端启动完成",
         extra={"extra_fields": {"env": settings.app_env, "qdrant_mode": settings.qdrant_mode}},
     )
     try:
@@ -52,18 +55,20 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(
-    title="MCP-MemGate 工业设备运维 Agent 平台",
-    description="面向工业设备故障诊断与维修派单的持久化记忆与权限网关 Agent 平台",
+    title="MCP-MemGate 工业设备运维 Agent 平台 API",
+    description="面向工业设备故障诊断与维修派单的持久化记忆与权限网关 Agent 平台（前后端分离纯 API 服务）",
     version=__version__,
     lifespan=lifespan,
 )
 
+# 支持前后端分离独立部署与本地 Vite (5173) 跨域访问
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Trace-Id"],
 )
 
 
@@ -80,20 +85,25 @@ async def trace_context_middleware(request: Request, call_next):
         reset_log_context(tokens)
 
 
-# 注册业务路由
+# 注册全部业务 API 路由
 app.include_router(auth_router)
+app.include_router(devices_router)
 app.include_router(chat_router)
 app.include_router(approvals_router)
 app.include_router(memories_router)
 app.include_router(audit_router)
 
 
-@app.get("/", include_in_schema=False)
-async def serve_console():
-    """提供轻量中文单页工业运维演示控制台。"""
-    if _FRONTEND_INDEX.exists():
-        return FileResponse(_FRONTEND_INDEX)
-    return JSONResponse({"message": "MCP-MemGate API 运行中，接口文档请访问 /docs"})
+@app.get("/", summary="后端 API 服务元信息")
+async def api_root() -> dict[str, object]:
+    """返回前后端分离架构的 API 服务基础描述与文档入口。"""
+    return {
+        "service": "MCP-MemGate 工业设备运维 Agent 平台 API",
+        "version": __version__,
+        "mode": "frontend-backend-separated",
+        "docs": "/docs",
+        "health": "/health",
+    }
 
 
 @app.get("/health", summary="系统基础健康检查")

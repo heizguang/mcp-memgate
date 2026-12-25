@@ -1,0 +1,308 @@
+<script setup lang="ts">
+import { onMounted, ref, watch } from "vue";
+import { ElMessage } from "element-plus";
+import { apiService } from "@/api/services";
+import { useAuthStore } from "@/stores/auth";
+import type { MemoryCandidateItem, MemorySearchHit } from "@/types";
+
+const authStore = useAuthStore();
+
+const loading = ref(false);
+const staging = ref(false);
+const searching = ref(false);
+
+const rawText = ref("");
+const deviceCode = ref("CELL-03");
+const statusFilter = ref("");
+const candidates = ref<MemoryCandidateItem[]>([]);
+
+const searchQuery = ref("3号槽电流抖动怎么修");
+const searchDevice = ref("");
+const searchHits = ref<MemorySearchHit[]>([]);
+
+async function loadCandidates(): Promise<void> {
+  if (!authStore.isAuthenticated) return;
+  loading.value = true;
+  try {
+    candidates.value = await apiService.listMemoryCandidates({
+      status: statusFilter.value || undefined,
+      limit: 60,
+    });
+    await authStore.refreshOverview();
+  } catch (err) {
+    ElMessage.error(`加载候选记忆失败：${(err as Error).message}`);
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function submitStage(): Promise<void> {
+  if (!rawText.value.trim()) {
+    ElMessage.warning("请先输入现场口语化维修反馈");
+    return;
+  }
+  staging.value = true;
+  try {
+    const res = await apiService.stageMemory({
+      raw_text: rawText.value.trim(),
+      device_code: deviceCode.value.trim() || null,
+      use_llm: true,
+    });
+    if (res.candidate?.pii_flagged) {
+      ElMessage.warning(res.message);
+    } else if (res.staged) {
+      ElMessage.success(res.message);
+      rawText.value = "";
+    } else {
+      ElMessage.info(res.message);
+    }
+    await loadCandidates();
+  } catch (err) {
+    ElMessage.error(`抽取暂存失败：${(err as Error).message}`);
+  } finally {
+    staging.value = false;
+  }
+}
+
+async function handleConfirm(item: MemoryCandidateItem): Promise<void> {
+  try {
+    await apiService.confirmMemory(item.candidate_id);
+    ElMessage.success("已确认并以 infer=False 精准写入 Mem0 + Qdrant");
+    await loadCandidates();
+  } catch (err) {
+    ElMessage.error(`确认写入失败：${(err as Error).message}`);
+  }
+}
+
+async function handleReject(item: MemoryCandidateItem): Promise<void> {
+  try {
+    await apiService.rejectMemory(item.candidate_id);
+    ElMessage.info("已拒绝该候选记忆");
+    await loadCandidates();
+  } catch (err) {
+    ElMessage.error(`操作失败：${(err as Error).message}`);
+  }
+}
+
+async function handleDelete(item: MemoryCandidateItem): Promise<void> {
+  try {
+    await apiService.deleteMemory(item.candidate_id);
+    ElMessage.success("已删除并同步清理向量库记忆");
+    await loadCandidates();
+  } catch (err) {
+    ElMessage.error(`删除失败：${(err as Error).message}`);
+  }
+}
+
+async function runMem0Search(): Promise<void> {
+  if (!searchQuery.value.trim()) return;
+  searching.value = true;
+  try {
+    const res = await apiService.searchMemories({
+      q: searchQuery.value.trim(),
+      device_code: searchDevice.value.trim() || undefined,
+      top_k: 5,
+      threshold: 0.5,
+    });
+    searchHits.value = res.results;
+    if (!res.results.length) {
+      ElMessage.info("未命中相关长期经验（可先在上方确认一条维修记忆入库后再测）");
+    }
+  } catch (err) {
+    ElMessage.error(`语义检索失败：${(err as Error).message}`);
+  } finally {
+    searching.value = false;
+  }
+}
+
+function fillCleanSample(): void {
+  deviceCode.value = "CELL-03";
+  rawText.value = "3号铝电解槽早上电流抖得厉害，停电换了直流接触器并紧固阳极导杆夹具后彻底稳住了。";
+}
+
+function fillPiiSample(): void {
+  deviceCode.value = "CELL-03";
+  rawText.value = "3号电解槽PLC内网IP是192.168.10.45，维护密码admin#2026，有问题打老李手机号13812345678。";
+}
+
+function statusTagType(status: string): "success" | "warning" | "danger" | "info" {
+  if (status === "CONFIRMED") return "success";
+  if (status === "PENDING") return "warning";
+  if (status === "BLOCKED_PII") return "danger";
+  return "info";
+}
+
+watch(() => authStore.authVersion, () => loadCandidates());
+onMounted(() => loadCandidates());
+</script>
+
+<template>
+  <div class="memories-page">
+    <div class="top-grid">
+      <!-- 左侧：口语经验四要素抽取 + PII 闸门 -->
+      <el-card shadow="never">
+        <template #header>
+          <div class="card-head">
+            <span>提交口语维修经验（四要素抽取 + PII 敏感闸门）</span>
+          </div>
+        </template>
+        <div class="form-col">
+          <el-input
+            v-model="rawText"
+            type="textarea"
+            :rows="3"
+            placeholder="输入老师傅口语排障反馈，系统将自动执行设备台账实体归一化、四要素标准化与 PII/密钥正则审查..."
+          />
+          <div class="row">
+            <el-input v-model="deviceCode" size="small" style="width: 120px" placeholder="设备编号(可选)" />
+            <el-button size="small" type="primary" :loading="staging" @click="submitStage">
+              抽取并落暂存表
+            </el-button>
+            <el-button size="small" @click="fillCleanSample">填正常经验</el-button>
+            <el-button size="small" type="danger" plain @click="fillPiiSample">填敏感注入样本</el-button>
+          </div>
+        </div>
+      </el-card>
+
+      <!-- 右侧：Mem0 语义检索验证 -->
+      <el-card shadow="never">
+        <template #header>
+          <div class="card-head">
+            <span>Mem0 + Qdrant 长期经验语义检索（按租户隔离）</span>
+          </div>
+        </template>
+        <div class="form-col">
+          <div class="row">
+            <el-input v-model="searchQuery" size="small" style="flex: 1" placeholder="输入故障现象或排查问题" @keyup.enter="runMem0Search" />
+            <el-input v-model="searchDevice" size="small" style="width: 110px" placeholder="设备过滤" />
+            <el-button size="small" type="primary" :loading="searching" @click="runMem0Search">检索</el-button>
+          </div>
+          <div class="hits-box">
+            <div v-if="!searchHits.length" class="empty-hint">输入关键词并点击检索，验证已确认入 Mem0 的跨会话经验召回效果。</div>
+            <div v-for="hit in searchHits" :key="hit.id" class="hit-item">
+              <div class="hit-meta">
+                <el-tag size="small" type="success" effect="dark">相似度 {{ hit.score }}</el-tag>
+                <span class="mono">{{ hit.device_code || "通用设备" }}</span>
+              </div>
+              <div>{{ hit.memory }}</div>
+            </div>
+          </div>
+        </div>
+      </el-card>
+    </div>
+
+    <!-- 候选记忆暂存与审核列表 -->
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-head">
+          <span>记忆暂存与人工审核清单（先暂存、后确认，BLOCKED_PII 严禁入库）</span>
+          <div class="row">
+            <el-radio-group v-model="statusFilter" size="small" @change="loadCandidates">
+              <el-radio-button value="">全部</el-radio-button>
+              <el-radio-button value="PENDING">待确认</el-radio-button>
+              <el-radio-button value="CONFIRMED">已入 Mem0</el-radio-button>
+              <el-radio-button value="BLOCKED_PII">敏感拦截</el-radio-button>
+              <el-radio-button value="REJECTED">已拒绝</el-radio-button>
+            </el-radio-group>
+            <el-button size="small" :loading="loading" @click="loadCandidates">刷新</el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-table :data="candidates" v-loading="loading" size="small" empty-text="暂无暂存或已确认记忆">
+        <el-table-column prop="device_code" label="设备编号" width="105">
+          <template #default="{ row }"><span class="mono">{{ row.device_code || "通用" }}</span></template>
+        </el-table-column>
+        <el-table-column prop="category" label="分类" width="95" />
+        <el-table-column prop="content" label="四要素标准化内容 / 脱敏拦截记录" min-width="320" />
+        <el-table-column prop="status" label="审核状态" width="115">
+          <template #default="{ row }">
+            <el-tag size="small" :type="statusTagType(row.status)" effect="dark">{{ row.status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="mem0_memory_id" label="Mem0 ID" width="150">
+          <template #default="{ row }"><span class="mono">{{ row.mem0_memory_id || "-" }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="215" fixed="right">
+          <template #default="{ row }">
+            <template v-if="row.status === 'PENDING'">
+              <el-button size="small" type="success" @click="handleConfirm(row)">确认入库</el-button>
+              <el-button size="small" type="warning" plain @click="handleReject(row)">拒绝</el-button>
+            </template>
+            <el-button size="small" link type="danger" @click="handleDelete(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+  </div>
+</template>
+
+<style scoped>
+.memories-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.top-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+@media (max-width: 1000px) {
+  .top-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.form-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.hits-box {
+  max-height: 130px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.empty-hint {
+  font-size: 12.5px;
+  color: var(--mg-muted);
+}
+
+.hit-item {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--mg-panel);
+  border: 1px solid var(--mg-border);
+  font-size: 12.5px;
+}
+
+.hit-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+</style>

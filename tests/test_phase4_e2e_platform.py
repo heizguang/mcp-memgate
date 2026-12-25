@@ -253,13 +253,15 @@ def test_context_builder_token_budget_and_memory_injection() -> None:
 
 
 async def test_auth_login_me_and_console_page() -> None:
-    """验证演示控制台页面、多租户登录签发 JWT、密码错误拦截与 /me 接口。"""
+    """验证前后端分离 API 根入口、设备与总览租户隔离接口、多租户登录签发 JWT 与 /me 接口。"""
     transport = httpx.ASGITransport(app=app)
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             home = await client.get("/")
             assert home.status_code == 200
-            assert "MCP-MemGate 工业设备运维" in home.text
+            home_json = home.json()
+            assert "MCP-MemGate" in home_json["service"]
+            assert home_json["mode"] == "frontend-backend-separated"
 
             accounts = await client.get("/api/v1/auth/demo-accounts")
             assert accounts.status_code == 200
@@ -277,11 +279,36 @@ async def test_auth_login_me_and_console_page() -> None:
             )
             assert ok.status_code == 200
             token = ok.json()["access_token"]
+            auth = {"Authorization": f"Bearer {token}"}
 
-            me = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+            me = await client.get("/api/v1/auth/me", headers=auth)
             assert me.status_code == 200
             assert me.json()["tenant_id"] == "plant_a"
             assert me.json()["role"] == "operator"
+
+            # 验证新增前后端分离看板接口（严格租户隔离）
+            overview = await client.get("/api/v1/overview", headers=auth)
+            assert overview.status_code == 200
+            assert overview.json()["tenant_id"] == "plant_a"
+            assert overview.json()["device_total"] >= 14
+
+            devices = await client.get("/api/v1/devices", headers=auth)
+            assert devices.status_code == 200
+            codes = {d["device_code"] for d in devices.json()}
+            assert "CELL-03" in codes
+            assert "CELL-B01" not in codes
+
+            metrics_ok = await client.get("/api/v1/devices/CELL-03/metrics", headers=auth)
+            assert metrics_ok.status_code == 200
+            assert len(metrics_ok.json()["metrics"]) >= 1
+
+            # 跨厂区读取 plant_b 设备指标必须返回 404
+            metrics_cross = await client.get("/api/v1/devices/CELL-B01/metrics", headers=auth)
+            assert metrics_cross.status_code == 404
+
+            tickets = await client.get("/api/v1/tickets", headers=auth)
+            assert tickets.status_code == 200
+            assert isinstance(tickets.json(), list)
     finally:
         await close_redis()
         await close_db()

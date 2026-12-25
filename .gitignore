@@ -27,6 +27,11 @@ build/
 *.rdb
 *.aof
 
+# 前端 Vue 依赖与构建产物（源码与锁文件入库，node_modules 与 dist 本地/CI 构建）
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+
 # 编辑器与系统文件
 .vscode/
 .idea/

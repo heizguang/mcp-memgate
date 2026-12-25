@@ -1,6 +1,6 @@
 # MCP-MemGate：面向工业设备运维的持久化记忆与权限网关 Agent 平台
 
-基于 **FastMCP 4.2 + Mem0 2.2 + FastAPI + MySQL 8.0 + Redis + ARQ** 构建的企业级工业设备故障诊断与维修派单 Agent 平台，面向本地 Windows 与 Linux 服务器原生 `venv` 部署（无需 Docker）。
+基于 **Vue 3 + TypeScript + FastMCP 4.2 + Mem0 2.2 + FastAPI + MySQL 8.0 + Redis + ARQ + Nginx** 构建的企业级工业设备故障诊断与维修派单 Agent 平台，采用**前后端分离架构**，面向本地 Windows 与 Linux 服务器原生 `venv` 部署（无需 Docker）。
 
 ## 在线演示访问地址
 
@@ -30,7 +30,9 @@
 
 | 层级 | 技术组件 | 核心职责 |
 | --- | --- | --- |
-| Web / API 层 | FastAPI + Uvicorn + Pydantic v2 | 多租户登录、SSE 流式对话、高危审批流、候选记忆审核、审计回放与单页演示前端 |
+| 前端展现层 | Vue 3 + TypeScript + Vite 6 + Element Plus + Pinia + Vue Router 4 | 前后端分离 SPA 控制台：SSE 流式诊断对话、厂区设备态势看板与传感器遥测、L2 高危审批工作台、Mem0 候选记忆审核、全链路审计回放 |
+| 反向代理层 | Nginx | 统一 8000 端口托管 Vue 3 静态产物与 SPA History 路由回退，`/api/` 与 SSE 流式接口无缓冲反向代理至 FastAPI (`127.0.0.1:8002`) |
+| Web / API 层 | FastAPI + Uvicorn + Pydantic v2 | 纯 REST + SSE 后端服务：多租户 JWT 鉴权、设备态势总览、流式 ReAct 对话、高危审批流、候选记忆审核、审计回放 |
 | MCP 权限网关 | FastMCP 4.2 (Streamable HTTP) | 暴露 6 个标准化工业运维工具，Middleware 统一执行 JWT 验签、RBAC 动态裁剪、ZSET 限流与审计 |
 | 持久化记忆层 | Mem0 OSS (`mem0ai 2.2`) + Qdrant | 自托管长期记忆存储与检索，支持 `local` 嵌入式目录与 `server` 独立二进制双模式 |
 | 关系型存储 | MySQL 8.0 + SQLAlchemy 2.0 (`aiomysql`) | 6 张治理底座表 + 3 张工业运维业务表，严格全异步事务与唯一幂等约束 |
@@ -50,16 +52,27 @@ mcp-memgate/
 ├── scripts/
 │   ├── seed_industrial_data.py      # 灌入 6 角色账号、20 台设备、500 条指标与 100 条口语样本
 │   ├── seed_colloquial_records_100.jsonl
-│   └── start_local.ps1              # Windows 本地一键启动网关(8001) + Worker + API(8000)
+│   └── start_local.ps1              # Windows 本地一键启动网关(8001) + Worker + API(8000) + Vue(5173)
 ├── deploy/
-│   └── linux/
-│       └── setup.sh                 # Linux 服务器原生 venv 初始化与部署脚本
-├── frontend/
-│   └── index.html                   # 零构建中文单页工业运维治理控制台
+│   ├── linux/
+│   │   ├── setup.sh                 # Linux 服务器原生 venv 初始化与部署脚本
+│   │   └── install_systemd.sh       # 一键安装 systemd 后端服务与 Nginx 前后端分离反代
+│   ├── nginx/
+│   │   └── mcp-memgate.conf         # Nginx 静态托管(frontend/dist) + API/SSE 无缓冲反代配置
+│   └── systemd/                     # FastMCP(8001) / ARQ Worker / FastAPI(8002) 服务单元
+├── frontend/                        # Vue 3 + TypeScript + Vite 前后端分离独立前端工程
+│   ├── package.json                 # Vue 3 / Pinia / Vue Router 4 / Axios / Element Plus 依赖
+│   ├── vite.config.ts               # 本地开发代理 (/api /health -> 127.0.0.1:8000)
+│   ├── index.html                   # SPA 挂载入口
+│   └── src/
+│       ├── api/                     # Axios 请求拦截器、fetch 原生 SSE 流式客户端、业务 API 模块
+│       ├── stores/auth.ts           # Pinia 多租户会话状态、健康监测与总览指标仓库
+│       ├── router/index.ts          # 5 大业务模块路由（对话/设备/审批/记忆/审计）
+│       └── views/                   # ChatView / DevicesView / ApprovalsView / MemoriesView / AuditView
 ├── app/
-│   ├── main.py                      # FastAPI 主入口、路由装配与静态演示页
+│   ├── main.py                      # FastAPI 纯 API 后端入口与路由装配
 │   ├── config.py                    # Pydantic Settings 全局配置中心
-│   ├── api/                         # auth / chat(SSE) / approvals / memories / audit 路由层
+│   ├── api/                         # auth / devices / chat(SSE) / approvals / memories / audit 路由层
 │   ├── agent/                       # ReAct Loop、Token 预算 ContextBuilder、LLM 与 MCP 客户端
 │   ├── mcp_gateway/                 # FastMCP 服务、RBAC 中间件、策略引擎与三类工业工具集
 │   ├── memory/                      # PII 正则闸门、Mem0 2.2 适配器、四要素抽取与暂存审核
@@ -92,19 +105,31 @@ mcp-memgate/
    mysql -h 127.0.0.1 -u root -p < sql\init.sql
    python scripts\seed_industrial_data.py
    ```
-4. **一键启动本地全栈服务**（确保本地 MySQL 8.0 与 Redis 已启动）：
+4. **安装前端依赖（Node.js >= 20）**：
+   ```powershell
+   npm --prefix frontend install
+   ```
+5. **一键启动本地前后端分离全栈服务**（确保本地 MySQL 8.0 与 Redis 已启动）：
    ```powershell
    .\scripts\start_local.ps1
    ```
-   启动完成后访问 `http://127.0.0.1:8000` 打开单页中文治理控制台（接口文档位于 `http://127.0.0.1:8000/docs`）。
+   启动完成后访问 `http://127.0.0.1:5173` 打开 Vue 3 中文治理控制台（Vite 自动代理 `/api` 与 `/health` 至 `http://127.0.0.1:8000`，Swagger 接口文档位于 `http://127.0.0.1:8000/docs`）。
 
-### 2. Linux 服务器原生部署
+### 2. Linux 服务器原生部署（前后端分离 + Nginx）
 
-上传代码至服务器后执行：
+开发机或服务器构建前端产物后部署：
 
 ```bash
-chmod +x deploy/linux/setup.sh
+# 1. 构建 Vue 3 生产静态包（产物位于 frontend/dist/）
+npm --prefix frontend install
+npm --prefix frontend run build
+
+# 2. 初始化服务器 Python venv 虚拟环境
+chmod +x deploy/linux/setup.sh deploy/linux/install_systemd.sh
 ./deploy/linux/setup.sh
+
+# 3. 安装 systemd 后端服务（FastMCP:8001 / ARQ Worker / FastAPI:8002）与 Nginx（对外 8000）
+sudo ./deploy/linux/install_systemd.sh
 ```
 
 > 生产多进程部署建议下载官方单文件 Qdrant Linux 二进制服务，并将 `.env` 中的 `QDRANT_MODE` 设为 `server`。

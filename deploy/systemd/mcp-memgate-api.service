@@ -1,5 +1,5 @@
 [Unit]
-Description=MCP-MemGate FastAPI 平台主服务与单页中文控制台
+Description=MCP-MemGate FastAPI 纯 API 后端服务（前后端分离，由 Nginx 8000 反向代理）
 After=network.target mysql.service redis-server.service mcp-memgate-gateway.service
 Wants=mysql.service redis-server.service mcp-memgate-gateway.service
 
@@ -7,8 +7,8 @@ Wants=mysql.service redis-server.service mcp-memgate-gateway.service
 Type=simple
 WorkingDirectory=/opt/mcp-memgate
 Environment=PYTHONUNBUFFERED=1
-# 本地嵌入式 Qdrant 模式保持单 Worker 避免文件锁竞争；若切换 QDRANT_MODE=server 可按需调高 --workers
-ExecStart=/opt/mcp-memgate/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+# 仅绑定本机 127.0.0.1:8002，对外统一由 Nginx 8000 托管 Vue 前端并反代 API/SSE
+ExecStart=/opt/mcp-memgate/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8002 --workers 1
 Restart=always
 RestartSec=3
 StandardOutput=journal
