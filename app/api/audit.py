@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import asc, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +20,7 @@ AUDIT_ACTION_TYPES: list[dict[str, str]] = [
     {"value": "TOOL_EXEC_FAIL", "label": "TOOL_EXEC_FAIL（异步执行失败）"},
     {"value": "POLICY_DENY", "label": "POLICY_DENY（策略/RBAC/限流拦截）"},
     {"value": "APPROVAL", "label": "APPROVAL（主管审批决策）"},
+    {"value": "APPROVAL_RENEW", "label": "APPROVAL_RENEW（审批续期/催办）"},
     {"value": "APPROVAL_EXPIRE", "label": "APPROVAL_EXPIRE（审批超时关闭）"},
     {"value": "MEMORY_RECALL", "label": "MEMORY_RECALL（Mem0 跨会话召回）"},
     {"value": "MEMORY_STAGE", "label": "MEMORY_STAGE（记忆暂存落库）"},
@@ -61,7 +62,14 @@ async def query_audit_logs(
     if trace_id:
         stmt = stmt.where(AuditLog.trace_id == trace_id.strip())
     if action_type:
-        stmt = stmt.where(AuditLog.action_type == action_type.strip().upper())
+        normalized_action = action_type.strip().upper()
+        valid_actions = {item["value"] for item in AUDIT_ACTION_TYPES}
+        if normalized_action not in valid_actions:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"非法审计动作类型 '{action_type}'，合法可选值：{sorted(valid_actions)}",
+            )
+        stmt = stmt.where(AuditLog.action_type == normalized_action)
     if decision is not None:
         stmt = stmt.where(AuditLog.decision == decision.value)
 

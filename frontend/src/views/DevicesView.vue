@@ -258,7 +258,7 @@ onMounted(() => loadData());
         <el-table-column label="操作" width="180">
           <template #default="{ row }">
             <el-button size="small" link type="primary" @click="openDeviceMetrics(row as DeviceItem)">
-              实时指标
+              采集指标
             </el-button>
             <el-button size="small" link type="warning" @click="diagnoseDevice(row as DeviceItem)">
               发起 AI 诊断
@@ -298,10 +298,10 @@ onMounted(() => loadData());
       </el-table>
     </el-card>
 
-    <!-- 传感器实时指标与 SVG 趋势抽屉 -->
+    <!-- 传感器采集指标与 SVG 趋势抽屉 -->
     <el-drawer
       v-model="drawerVisible"
-      :title="activeDevice ? `${activeDevice.device_code} · ${activeDevice.device_name} 传感器遥测` : '设备指标'"
+      :title="activeDevice ? `${activeDevice.device_code} · ${activeDevice.device_name} 传感器采集指标` : '传感器采集指标'"
       size="620px"
     >
       <div class="drawer-toolbar">

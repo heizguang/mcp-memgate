@@ -97,6 +97,11 @@ export const apiService = {
     return data;
   },
 
+  async renewApproval(approvalId: string): Promise<{ approval_id: string; expires_at: string; message: string }> {
+    const { data } = await http.post(`/api/v1/approvals/${encodeURIComponent(approvalId)}/renew`);
+    return data;
+  },
+
   async listMemoryCandidates(params?: {
     status?: string;
     device_code?: string;

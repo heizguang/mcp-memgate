@@ -40,8 +40,10 @@ _CN_ID_CARD_RE = re.compile(
     r"(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[\s\-]?\d{3}[\dXx](?!\d)"
 )
 
-# 候选银行卡数字序列（16~19位，可含空格或连字符，需通过 Luhn 校验）
-_BANK_CARD_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d[\s\-]?){15,18}\d(?!\d)")
+# 候选银行卡数字序列（16~19位，支持连续或空格/连字符分段）
+_BANK_CARD_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d[\s\-]{0,2}){15,18}\d(?!\d)")
+_BANK_BIN_PREFIX_RE = re.compile(r"^(?:62\d{14,17}|4\d{15}|5[1-5]\d{14}|6011\d{12}|35\d{14})$")
+_BANK_CONTEXT_RE = re.compile(r"(?:银行卡|卡号|储蓄卡|借记卡|信用卡|报销卡|工资卡|银行账[户号]|card)", re.IGNORECASE)
 
 _PII_RULES: list[tuple[str, re.Pattern[str], str]] = [
     (
@@ -136,14 +138,25 @@ def _luhn_valid(digits: str) -> bool:
 
 
 def _mask_bank_cards(text: str) -> tuple[str, bool]:
-    """扫描并替换通过 Luhn 校验的银行卡号（兼容空格/连字符分隔）。"""
+    """扫描并拦截银行卡号：命中 Luhn 校验、主流发卡行 BIN 前缀（如银联 62）或卡号上下文即拦截。"""
     found = False
 
     def _repl(match: re.Match[str]) -> str:
         nonlocal found
         raw = match.group(0)
         digits = re.sub(r"[\s\-]", "", raw)
-        if _luhn_valid(digits):
+        if not (16 <= len(digits) <= 19) or not digits.isdigit():
+            return raw
+        if len(set(digits)) <= 2:
+            return raw
+
+        prefix_ctx = text[max(0, match.start() - 16) : match.start()]
+        is_bank_card = (
+            _luhn_valid(digits)
+            or bool(_BANK_BIN_PREFIX_RE.match(digits))
+            or bool(_BANK_CONTEXT_RE.search(prefix_ctx))
+        )
+        if is_bank_card:
             found = True
             return "[已拦截银行卡号]"
         return raw

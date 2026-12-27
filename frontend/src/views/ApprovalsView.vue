@@ -105,6 +105,21 @@ async function inspectExecution(executionId: string, autoPoll = false): Promise<
   }
 }
 
+async function handleRenew(item: ApprovalItem): Promise<void> {
+  try {
+    const res = await apiService.renewApproval(item.approval_id);
+    ElMessage.success(res.message);
+    await loadApprovals();
+  } catch (err) {
+    ElMessage.error(`续期失败：${(err as Error).message}`);
+  }
+}
+
+function shortTime(iso: string): string {
+  if (!iso) return "-";
+  return iso.replace(/^\d{4}-/, "").replace("T", " ").replace(/:\d{2}\+.*$/, "");
+}
+
 function jumpAudit(traceId: string): void {
   execDialogVisible.value = false;
   router.push({ path: "/audit", query: { trace_id: traceId } });
@@ -158,32 +173,43 @@ onUnmounted(() => stopExecPoll());
         size="small"
         :empty-text="loading ? '正在加载高危审批单...' : '当前暂无高危审批单'"
       >
-        <el-table-column prop="approval_id" label="审批单号" width="150">
+        <el-table-column prop="approval_id" label="审批单号" width="128" show-overflow-tooltip>
           <template #default="{ row }"><span class="mono">{{ row.approval_id }}</span></template>
         </el-table-column>
-        <el-table-column prop="tool_name" label="高危工具" width="180">
+        <el-table-column prop="tool_name" label="高危工具" width="155" show-overflow-tooltip>
           <template #default="{ row }"><el-tag size="small" effect="plain" class="mono">{{ row.tool_name }}</el-tag></template>
         </el-table-column>
-        <el-table-column prop="risk_summary" label="风险摘要" min-width="220" show-overflow-tooltip />
-        <el-table-column prop="requester_id" label="申请人" width="105" />
-        <el-table-column prop="status" label="状态" width="95">
+        <el-table-column prop="risk_summary" label="风险摘要" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="requester_id" label="申请人" width="90" show-overflow-tooltip />
+        <el-table-column prop="status" label="状态" width="84">
           <template #default="{ row }">
             <el-tag size="small" :type="statusTagType(row.status)" effect="dark">{{ row.status }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="expires_at" label="过期时间" width="175" show-overflow-tooltip />
-        <el-table-column label="操作" width="215">
+        <el-table-column prop="expires_at" label="有效期至" width="102" show-overflow-tooltip>
+          <template #default="{ row }"><span class="mono" :title="row.expires_at">{{ shortTime(row.expires_at) }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="205">
           <template #default="{ row }">
             <template v-if="row.status === 'PENDING' && authStore.isAdmin">
               <el-button size="small" type="success" @click="handleDecision(row as ApprovalItem, 'approve')">
-                批准执行
+                批准
               </el-button>
               <el-button size="small" type="danger" plain @click="handleDecision(row as ApprovalItem, 'reject')">
                 拒绝
               </el-button>
             </template>
+            <el-button
+              v-if="row.status === 'PENDING'"
+              size="small"
+              link
+              type="warning"
+              @click="handleRenew(row as ApprovalItem)"
+            >
+              续期
+            </el-button>
             <el-button size="small" link type="primary" @click="inspectExecution(row.execution_id)">
-              执行回执
+              回执
             </el-button>
           </template>
         </el-table-column>

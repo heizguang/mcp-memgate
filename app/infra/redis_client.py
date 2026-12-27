@@ -154,6 +154,25 @@ class ShortTermSessionStore:
     def _build_key(tenant_id: str, session_id: str) -> str:
         return f"memgate:sess:{tenant_id}:{session_id}"
 
+    @staticmethod
+    def _build_owner_key(tenant_id: str, raw_session_id: str) -> str:
+        return f"memgate:sess_owner:{tenant_id}:{raw_session_id}"
+
+    async def bind_owner(self, tenant_id: str, raw_session_id: str, user_id: str) -> None:
+        """记录原始 session_id 的归属用户，用于删除会话时的跨用户越权拦截（403）。"""
+        key = self._build_owner_key(tenant_id, raw_session_id)
+        await self._redis.set(key, user_id, ex=self._ttl_seconds)
+
+    async def get_owner(self, tenant_id: str, raw_session_id: str) -> str | None:
+        """读取指定 session_id 的归属用户ID；若不存在则返回 None。"""
+        key = self._build_owner_key(tenant_id, raw_session_id)
+        owner = await self._redis.get(key)
+        return str(owner) if owner else None
+
+    async def clear_owner(self, tenant_id: str, raw_session_id: str) -> None:
+        """清除会话归属记录。"""
+        await self._redis.delete(self._build_owner_key(tenant_id, raw_session_id))
+
     async def append_messages(
         self,
         tenant_id: str,

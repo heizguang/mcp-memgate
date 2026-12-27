@@ -151,8 +151,17 @@ async def clear_chat_session(
     session_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, object]:
-    """按 tenant_id + user_id 强归属隔离清理本人短期会话滑窗，绝不影响同厂区其他用户会话。"""
+    """严格校验会话归属权（同租户他人尝试删除直接返回 403 Forbidden），再清理本人短期滑窗。"""
     cleaned_id = session_id.strip()
     if cleaned_id:
-        await ShortTermSessionStore().clear(user.tenant_id, f"{user.user_id}:{cleaned_id}")
+        store = ShortTermSessionStore()
+        owner = await store.get_owner(user.tenant_id, cleaned_id)
+        if owner is not None and owner != user.user_id and user.role != UserRole.ADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="权限不足：禁止删除其他用户的对话会话",
+            )
+        target_uid = owner or user.user_id
+        await store.clear(user.tenant_id, f"{target_uid}:{cleaned_id}")
+        await store.clear_owner(user.tenant_id, cleaned_id)
     return {"cleared": True, "tenant_id": user.tenant_id, "session_id": cleaned_id}

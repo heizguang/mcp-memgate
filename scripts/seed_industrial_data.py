@@ -303,8 +303,8 @@ async def seed_device_metrics(total_records: int = 600, *, force_refresh: bool =
                     val = rng.uniform(*normal_r)
                     alarm_code = None
 
-            # 均匀分布于最近 24 小时，最新一条距今仅 2~10 分钟
-            minutes_ago = max(2, (rounds - 1 - round_idx) * 45 + (dev_idx % 9))
+            # 均匀分布于最近 7.5 小时（每 15 分钟采样一次），所有设备最新一条均在 1~5 分钟内
+            minutes_ago = max(1, (rounds - 1 - round_idx) * 15 + (dev_idx % 4) + 1)
             recorded_at = now - timedelta(minutes=minutes_ago)
             rows.append(
                 DeviceMetric(

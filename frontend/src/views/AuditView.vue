@@ -98,6 +98,12 @@ function exportAuditJson(): void {
   ElMessage.success(`已导出 ${logs.value.length} 条审计记录`);
 }
 
+function shortTime(iso: string): string {
+  if (!iso) return "-";
+  // 将 2026-12-27T17:25:01+08:00 压缩为 12-27 17:25:01（完整带时区时间在详情抽屉展示）
+  return iso.replace(/^\d{4}-/, "").replace("T", " ").replace(/\+.*$/, "");
+}
+
 function decisionTagType(decision: string): "success" | "warning" | "danger" {
   if (decision === "ALLOW") return "success";
   if (decision === "REQUIRE_APPROVAL") return "warning";
@@ -167,35 +173,37 @@ onMounted(() => { loadMeta(); loadAudit(); });
       stripe
       :empty-text="loading ? '正在加载不可变审计日志...' : '当前暂无匹配的审计记录'"
     >
-      <el-table-column prop="created_at" label="时间" width="175" show-overflow-tooltip />
-      <el-table-column prop="trace_id" label="全链路 trace_id" width="175" show-overflow-tooltip>
+      <el-table-column prop="created_at" label="时间" width="118" show-overflow-tooltip>
+        <template #default="{ row }"><span class="mono" :title="row.created_at">{{ shortTime(row.created_at) }}</span></template>
+      </el-table-column>
+      <el-table-column prop="trace_id" label="trace_id" width="138" show-overflow-tooltip>
         <template #default="{ row }">
           <el-link type="primary" :underline="false" class="mono" @click="traceId = row.trace_id; loadAudit()">
             {{ row.trace_id }}
           </el-link>
         </template>
       </el-table-column>
-      <el-table-column prop="user_id" label="操作用户" width="105" />
-      <el-table-column prop="action_type" label="动作类型" width="150">
+      <el-table-column prop="user_id" label="用户" width="92" show-overflow-tooltip />
+      <el-table-column prop="action_type" label="动作类型" width="132" show-overflow-tooltip>
         <template #default="{ row }"><span class="mono">{{ row.action_type }}</span></template>
       </el-table-column>
-      <el-table-column prop="target" label="目标对象" width="165" show-overflow-tooltip>
+      <el-table-column prop="target" label="目标对象" width="132" show-overflow-tooltip>
         <template #default="{ row }"><span class="mono">{{ row.target }}</span></template>
       </el-table-column>
-      <el-table-column prop="decision" label="策略决策" width="135">
+      <el-table-column prop="decision" label="决策" width="108">
         <template #default="{ row }">
           <el-tag size="small" :type="decisionTagType(row.decision)" effect="dark">{{ row.decision }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="latency_ms" label="耗时" width="75">
+      <el-table-column prop="latency_ms" label="耗时" width="64">
         <template #default="{ row }"><span class="mono">{{ row.latency_ms }}ms</span></template>
       </el-table-column>
-      <el-table-column label="脱敏详情" min-width="170" show-overflow-tooltip>
+      <el-table-column label="脱敏摘要" min-width="110" show-overflow-tooltip>
         <template #default="{ row }">
-          <span class="mono detail-text">{{ row.detail_json ? JSON.stringify(row.detail_json).slice(0, 120) : "-" }}</span>
+          <span class="mono detail-text">{{ row.detail_json ? JSON.stringify(row.detail_json).slice(0, 90) : "-" }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="70">
+      <el-table-column label="操作" width="58">
         <template #default="{ row }">
           <el-button size="small" link type="primary" @click="inspectDetail(row as AuditLogItem)">详情</el-button>
         </template>

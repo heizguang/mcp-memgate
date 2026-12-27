@@ -206,6 +206,23 @@ function jumpApprovals(): void {
   router.push("/approvals");
 }
 
+function buildChineseReasoningSummary(msg: ChatMessage): string {
+  const parts: string[] = [];
+  if (msg.recalledMemories && msg.recalledMemories.length > 0) {
+    parts.push(`召回 ${msg.recalledMemories.length} 条厂区共享历史经验`);
+  }
+  if (msg.tools.length > 0) {
+    const names = Array.from(new Set(msg.tools.map((t) => t.tool_name))).join(" → ");
+    parts.push(`经 FastMCP 网关核验 ${msg.tools.length} 次工具（${names}）`);
+  } else {
+    parts.push("基于当前会话与权限策略直接研判");
+  }
+  if (msg.approvals.length > 0) {
+    parts.push(`触发 ${msg.approvals.length} 项 L2 高危审批挂起`);
+  }
+  return parts.join("；") + "。";
+}
+
 function toolSummaryPreview(res: Record<string, unknown>): string {
   if (res.denied) return `已拦截：${String(res.error || res.message || "权限不足")}`;
   if (res.requires_approval) return `已挂起等待主管审批（审批单：${String(res.approval_id || "-")}）`;
@@ -423,10 +440,10 @@ watch(
           <span style="margin-left: 6px">
             Mem0 召回：<b>{{ msg.recalledMemories?.length || 0 }}</b> 条
             <template v-if="msg.actualUsage && msg.actualUsage.total_tokens > 0">
-              ｜ 实际消耗：<b>{{ msg.actualUsage.total_tokens }}</b> tokens（输入 {{ msg.actualUsage.prompt_tokens }} / 输出 {{ msg.actualUsage.completion_tokens }}）
+              ｜ 多轮实际消耗：<b>{{ msg.actualUsage.total_tokens }}</b> tokens（输入 {{ msg.actualUsage.prompt_tokens }} / 输出 {{ msg.actualUsage.completion_tokens }}）
             </template>
             <template v-else>
-              ｜ 初始上下文：<b>{{ msg.estimatedTokens }}</b> tokens
+              ｜ 首轮输入估算：<b>~{{ msg.estimatedTokens }}</b> tokens
             </template>
             <template v-if="msg.elapsedMs">
               ｜ 总耗时：<b>{{ (msg.elapsedMs / 1000).toFixed(1) }}s</b>
@@ -449,10 +466,13 @@ watch(
           </div>
         </details>
 
-        <!-- 思考过程折叠框（默认折叠，按需展开） -->
+        <!-- 中文诊断路径摘要（模型原始思维链收起至二级调试视图，避免大片英文原文干扰阅读） -->
         <details v-if="msg.thinking" class="think-box">
-          <summary>模型推理过程（默认折叠，点击展开 / 收起）</summary>
-          <div class="think-body">{{ msg.thinking }}</div>
+          <summary>中文推理摘要：{{ buildChineseReasoningSummary(msg) }}</summary>
+          <details class="raw-think-nested">
+            <summary>展开模型原始思维链（调试视图）</summary>
+            <div class="think-body">{{ msg.thinking }}</div>
+          </details>
         </details>
 
         <!-- 工具调用轨迹（支持展开完整格式化 JSON 回执） -->
@@ -676,6 +696,13 @@ watch(
 .think-box summary {
   cursor: pointer;
   user-select: none;
+}
+
+.raw-think-nested {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--mg-border);
+  font-size: 11.5px;
 }
 
 .think-body {

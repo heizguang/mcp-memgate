@@ -385,8 +385,9 @@ class IndustrialAgentLoop:
                 data={"turn": max_turns, "delta": final_answer},
             )
 
-        # 2. 更新 Redis 短期会话滑窗（按 user_id:session_id 严格隔离，防同厂区他人误删或串话）
+        # 2. 更新 Redis 短期会话滑窗并绑定会话归属者（防同厂区其他用户越权删除或串话）
         try:
+            await self._session_store.bind_owner(user.tenant_id, session_id, user.user_id)
             await self._session_store.append_messages(
                 user.tenant_id,
                 scoped_session_key,

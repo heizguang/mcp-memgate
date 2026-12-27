@@ -541,7 +541,14 @@ class PolicyEngine:
         execution_id = f"exec-{uuid.uuid4().hex[:16]}"
         approval_id = f"appr-{uuid.uuid4().hex[:16]}"
         risk_summary = build_risk_summary(tool_name, safe_args)
-        expires_at = now_shanghai_naive() + timedelta(minutes=settings.approval_expire_minutes)
+        # 按高危操作类型分级设置合理审批有效期：停机通知默认 >= 2 小时，备件采购默认 >= 24 小时
+        base_minutes = max(120, settings.approval_expire_minutes)
+        expire_minutes = (
+            max(1440, base_minutes * 12)
+            if tool_name == "request_spare_parts_purchase"
+            else base_minutes
+        )
+        expires_at = now_shanghai_naive() + timedelta(minutes=expire_minutes)
         elapsed = int((time.perf_counter() - start_perf) * 1000)
 
         try:

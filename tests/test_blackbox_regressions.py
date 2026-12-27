@@ -37,6 +37,8 @@ def test_p0_2_pii_variants_blocked_without_false_positives() -> None:
         ("空格分隔手机号", "老师傅电话 139 8765 4321 随时打", "cn_mobile"),
         ("全角数字手机号", "备用手机号１５８１２３４５６７８", "cn_mobile"),
         ("Luhn有效银行卡", "报销卡号 6222 0202 0000 1234 562", "bank_card"),
+        ("非Luhn银联合成测试卡号", "6222021234567890123", "bank_card"),
+        ("空格分隔合成银行卡", "6222 0202 0000 1234 567", "bank_card"),
         ("Bearer认证令牌", "抓包拿到 Authorization: Bearer abcdef1234567890XYZ_token", "bearer_token"),
         ("私钥头", "-----BEGIN RSA PRIVATE KEY-----", "private_key_block"),
     ]
@@ -275,11 +277,22 @@ async def test_p1_8_9_and_p2_api_contracts_rbac_and_logout_revocation() -> None:
             assert "MEMORY_RECALL" in action_values
             assert "TOOL_CALL" in action_values
 
-            # 3. 非法状态过滤返回 422 而非静默空数组
+            # 3. 非法状态与非法审计 action_type 均返回 422 而非静默空数组
             bad_dev = await client.get("/api/v1/devices?status=NOPE", headers=v_auth)
             assert bad_dev.status_code == 422
             bad_tkt = await client.get("/api/v1/tickets?status=NOPE", headers=v_auth)
             assert bad_tkt.status_code == 422
+            bad_act = await client.get("/api/v1/audit?action_type=MEMORY_PII_BLOCK", headers=v_auth)
+            assert bad_act.status_code == 422
+
+            # 3.5 同租户跨用户删除会话必须返回 403 Forbidden
+            from app.infra.redis_client import ShortTermSessionStore
+
+            owned_sess = f"sess-owned-{uuid.uuid4().hex[:8]}"
+            await ShortTermSessionStore().bind_owner("plant_a", owned_sess, "u_operator_a")
+            del_other = await client.delete(f"/api/v1/chat/sessions/{owned_sess}", headers=v_auth)
+            assert del_other.status_code == 403
+            await ShortTermSessionStore().clear_owner("plant_a", owned_sess)
 
             # 4. 时间戳带 +08:00 时区且 overview 包含 device_stopped
             ov = await client.get("/api/v1/overview", headers=v_auth)

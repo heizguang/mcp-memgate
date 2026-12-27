@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,7 +12,7 @@ from app.api.deps import db_session_dep, get_current_user, require_admin
 from app.infra.db import db_transaction
 from app.infra.logging_conf import get_logger
 from app.infra.redis_client import ShortTermSessionStore
-from app.infra.time_utils import now_shanghai_naive
+from app.infra.time_utils import now_shanghai_naive, to_iso_shanghai
 from app.mcp_gateway.audit import add_audit_log
 from app.models.orm import ApprovalRequest, ToolExecution
 from app.models.schemas import (
@@ -200,4 +202,56 @@ async def decide_approval(
         "execution_status": exec_status,
         "enqueued": enqueued,
         "message": "已批准该高危操作并投递至 ARQ 队列恢复执行" if should_enqueue else "已拒绝该高危操作申请",
+    }
+
+
+@router.post("/{approval_id}/renew", summary="高危审批单续期/催办（延长有效期 2 小时）")
+async def renew_approval(
+    approval_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, object]:
+    """允许原申请人或车间主管为尚未超时的 PENDING 审批单续期 2 小时，防止现场忙碌误过期。"""
+    now = now_shanghai_naive()
+    async with db_transaction() as session:
+        appr = await session.scalar(
+            select(ApprovalRequest)
+            .where(
+                ApprovalRequest.approval_id == approval_id,
+                ApprovalRequest.tenant_id == user.tenant_id,
+            )
+            .with_for_update()
+        )
+        if appr is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"未找到审批单 {approval_id}（或不属于当前厂区租户）",
+            )
+        if user.role != UserRole.ADMIN and appr.requester_id != user.user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="权限不足：仅原申请人或车间主管可续期审批单",
+            )
+        if appr.status != ApprovalStatus.PENDING.value:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"审批单当前状态为 {appr.status}，无法续期",
+            )
+        new_expiry = max(now, appr.expires_at) + timedelta(hours=2)
+        appr.expires_at = new_expiry
+        add_audit_log(
+            session,
+            trace_id=user.trace_id,
+            tenant_id=user.tenant_id,
+            user_id=user.user_id,
+            action_type="APPROVAL_RENEW",
+            target=appr.tool_name,
+            decision=AuditDecision.ALLOW,
+            detail_json={"approval_id": approval_id, "new_expires_at": to_iso_shanghai(new_expiry)},
+        )
+        await session.flush()
+
+    return {
+        "approval_id": approval_id,
+        "expires_at": to_iso_shanghai(new_expiry),
+        "message": "已成功续期 2 小时并记录催办审计日志",
     }

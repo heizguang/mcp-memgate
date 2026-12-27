@@ -128,16 +128,14 @@ onUnmounted(() => {
             @click="go('/devices')"
           >
             <el-icon><Monitor /></el-icon>
-            <span>设备台账与工单</span>
-            <el-tag
+            <span class="nav-label">设备台账与工单</span>
+            <span
               v-if="authStore.overview && authStore.overview.device_warning > 0"
-              size="small"
-              type="warning"
-              effect="dark"
-              round
+              class="nav-badge warn"
+              title="告警中设备数量"
             >
               {{ authStore.overview.device_warning }}
-            </el-tag>
+            </span>
           </button>
 
           <button
@@ -146,16 +144,14 @@ onUnmounted(() => {
             @click="go('/approvals')"
           >
             <el-icon><Stamp /></el-icon>
-            <span>高危审批中心</span>
-            <el-tag
+            <span class="nav-label">高危审批中心</span>
+            <span
               v-if="authStore.overview && authStore.overview.pending_approvals > 0"
-              size="small"
-              type="danger"
-              effect="dark"
-              round
+              class="nav-badge danger"
+              title="待审批高危单数量"
             >
               {{ authStore.overview.pending_approvals }}
-            </el-tag>
+            </span>
           </button>
 
           <button
@@ -164,16 +160,14 @@ onUnmounted(() => {
             @click="go('/memories')"
           >
             <el-icon><Collection /></el-icon>
-            <span>长期记忆治理</span>
-            <el-tag
+            <span class="nav-label">长期记忆治理</span>
+            <span
               v-if="authStore.overview && authStore.overview.pending_memories > 0"
-              size="small"
-              type="primary"
-              effect="dark"
-              round
+              class="nav-badge primary"
+              title="待确认候选记忆数量"
             >
               {{ authStore.overview.pending_memories }}
-            </el-tag>
+            </span>
           </button>
 
           <button
@@ -297,7 +291,7 @@ onUnmounted(() => {
 }
 
 .sidebar {
-  width: 248px;
+  width: 256px;
   flex-shrink: 0;
   background: var(--mg-surface);
   border-right: 1px solid var(--mg-border);
@@ -351,28 +345,48 @@ onUnmounted(() => {
   border: 1px solid transparent;
   background: transparent;
   color: var(--mg-text);
-  padding: 10px 12px;
+  padding: 9px 10px;
   border-radius: 8px;
   cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-size: 13.5px;
   font-weight: 500;
   transition: all 0.15s;
 }
 
-.nav-item span {
+.nav-item .nav-label,
+.nav-item > span:not(.nav-badge) {
   flex: 1;
   min-width: 0;
   text-align: left;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.nav-item :deep(.el-tag) {
+.nav-badge {
   flex-shrink: 0;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  color: #ffffff;
+}
+
+.nav-badge.warn {
+  background: #f59e0b;
+}
+
+.nav-badge.danger {
+  background: #ef4444;
+}
+
+.nav-badge.primary {
+  background: #0284c7;
 }
 
 .nav-item:hover {
