@@ -163,7 +163,7 @@ function statusTagType(status: string): "success" | "warning" | "danger" | "info
 function pointColor(alarm: string): string {
   if (alarm === "CRITICAL") return "#ef4444";
   if (alarm === "WARN") return "#f59e0b";
-  return "#38bdf8";
+  return "var(--mg-accent)";
 }
 
 watch(() => authStore.authVersion, () => loadData());
@@ -301,12 +301,12 @@ onMounted(() => loadData());
           </div>
           <div class="trend-val mono">{{ card.latest }} <span>{{ card.unit }}</span></div>
           <svg viewBox="0 0 220 56" class="trend-svg">
-            <path v-if="card.areaPath" :d="card.areaPath" fill="rgba(56, 189, 248, 0.14)" />
+            <path v-if="card.areaPath" :d="card.areaPath" fill="var(--mg-trend-area)" />
             <polyline
               v-if="card.points.length > 1"
               :points="card.polyline"
               fill="none"
-              stroke="#38bdf8"
+              stroke="var(--mg-accent)"
               stroke-width="2"
               stroke-linejoin="round"
             />
@@ -367,6 +367,7 @@ onMounted(() => loadData());
   border: 1px solid var(--mg-border);
   border-radius: 10px;
   padding: 14px 16px;
+  box-shadow: var(--mg-card-shadow);
   transition: transform 0.15s, border-color 0.15s;
 }
 
@@ -376,12 +377,12 @@ onMounted(() => loadData());
 
 .kpi-card.clickable:hover {
   transform: translateY(-2px);
-  border-color: rgba(56, 189, 248, 0.55);
+  border-color: var(--mg-accent);
 }
 
 .kpi-card.warn { border-left: 3px solid #f59e0b; }
 .kpi-card.danger { border-left: 3px solid #ef4444; }
-.kpi-card.primary { border-left: 3px solid #38bdf8; }
+.kpi-card.primary { border-left: 3px solid var(--mg-accent); }
 .kpi-card.ok { border-left: 3px solid #22c55e; }
 
 .kpi-label {
@@ -393,7 +394,7 @@ onMounted(() => loadData());
 .kpi-value {
   font-size: 26px;
   font-weight: 700;
-  color: #f8fafc;
+  color: var(--mg-heading);
 }
 
 .section-card {
@@ -440,13 +441,13 @@ onMounted(() => loadData());
 .trend-title {
   font-size: 12.5px;
   font-weight: 600;
-  color: #e2e8f0;
+  color: var(--mg-heading);
 }
 
 .trend-val {
   font-size: 18px;
   font-weight: 700;
-  color: #7dd3fc;
+  color: var(--mg-accent-text);
   margin-bottom: 4px;
 }
 

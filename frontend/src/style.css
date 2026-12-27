@@ -1,11 +1,82 @@
+/* 默认浅色（清爽白色）企业级工业主题 */
 :root {
+  --mg-bg: #f1f5f9;
+  --mg-surface: #ffffff;
+  --mg-panel: #f8fafc;
+  --mg-sub-bg: #f1f5f9;
+  --mg-code-bg: #f1f5f9;
+  --mg-code-text: #1e293b;
+  --mg-border: #e2e8f0;
+  --mg-heading: #0f172a;
+  --mg-text: #1e293b;
+  --mg-muted: #64748b;
+  --mg-subtle: #94a3b8;
+  --mg-accent: #0284c7;
+  --mg-accent-text: #0369a1;
+  --mg-nav-hover: rgba(2, 132, 199, 0.08);
+  --mg-nav-active-bg: #e0f2fe;
+  --mg-nav-active-border: #7dd3fc;
+  --mg-nav-active-text: #0369a1;
+  --mg-user-bubble-bg: #e0f2fe;
+  --mg-user-bubble-border: #7dd3fc;
+  --mg-tool-bg: #f8fafc;
+  --mg-tool-border: #cbd5e1;
+  --mg-tool-args: #0369a1;
+  --mg-mem-bg: #f0fdf4;
+  --mg-mem-border: #86efac;
+  --mg-mem-title: #15803d;
+  --mg-approval-bg: #fffbeb;
+  --mg-approval-border: #f59e0b;
+  --mg-approval-title: #b45309;
+  --mg-approval-desc: #92400e;
+  --mg-approval-foot: #b45309;
+  --mg-inline-code-bg: #e0f2fe;
+  --mg-inline-code-text: #0369a1;
+  --mg-table-th-bg: #f1f5f9;
+  --mg-trend-area: rgba(2, 132, 199, 0.14);
+  --mg-scroll-thumb: #cbd5e1;
+  --mg-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --el-color-primary: #0284c7;
+}
+
+/* 深色工业驾驶舱主题（切换 html.dark 即刻生效） */
+html.dark {
   --mg-bg: #0b1120;
   --mg-surface: #111827;
   --mg-panel: #162033;
+  --mg-sub-bg: rgba(11, 17, 32, 0.7);
+  --mg-code-bg: #070d19;
+  --mg-code-text: #cbd5e1;
   --mg-border: #263449;
+  --mg-heading: #f8fafc;
   --mg-text: #e2e8f0;
   --mg-muted: #94a3b8;
+  --mg-subtle: #64748b;
   --mg-accent: #38bdf8;
+  --mg-accent-text: #7dd3fc;
+  --mg-nav-hover: rgba(56, 189, 248, 0.08);
+  --mg-nav-active-bg: rgba(2, 132, 199, 0.22);
+  --mg-nav-active-border: rgba(56, 189, 248, 0.45);
+  --mg-nav-active-text: #7dd3fc;
+  --mg-user-bubble-bg: rgba(2, 132, 199, 0.16);
+  --mg-user-bubble-border: rgba(56, 189, 248, 0.45);
+  --mg-tool-bg: #0c1425;
+  --mg-tool-border: #223149;
+  --mg-tool-args: #93c5fd;
+  --mg-mem-bg: rgba(34, 197, 94, 0.08);
+  --mg-mem-border: rgba(34, 197, 94, 0.3);
+  --mg-mem-title: #bbf7d0;
+  --mg-approval-bg: rgba(245, 158, 11, 0.12);
+  --mg-approval-border: #f59e0b;
+  --mg-approval-title: #fde68a;
+  --mg-approval-desc: #fef3c7;
+  --mg-approval-foot: #fcd34d;
+  --mg-inline-code-bg: rgba(56, 189, 248, 0.14);
+  --mg-inline-code-text: #7dd3fc;
+  --mg-table-th-bg: rgba(30, 41, 59, 0.8);
+  --mg-trend-area: rgba(56, 189, 248, 0.14);
+  --mg-scroll-thumb: #334155;
+  --mg-card-shadow: none;
   --el-bg-color: #111827;
   --el-bg-color-overlay: #162033;
   --el-border-color: #263449;
@@ -28,13 +99,14 @@ body,
   background: var(--mg-bg);
   color: var(--mg-text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-/* 工业驾驶舱 Markdown 渲染样式 */
+/* 工业驾驶舱 Markdown 渲染样式（双主题自适应） */
 .md-body {
   line-height: 1.7;
   font-size: 14px;
@@ -47,7 +119,7 @@ body,
 .md-body h3,
 .md-body h4 {
   margin: 10px 0 6px;
-  color: #f8fafc;
+  color: var(--mg-heading);
 }
 
 .md-body p {
@@ -61,8 +133,8 @@ body,
 }
 
 .md-body code {
-  background: rgba(56, 189, 248, 0.14);
-  color: #7dd3fc;
+  background: var(--mg-inline-code-bg);
+  color: var(--mg-inline-code-text);
   padding: 1px 5px;
   border-radius: 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -70,7 +142,7 @@ body,
 }
 
 .md-body pre {
-  background: #070d19;
+  background: var(--mg-code-bg);
   border: 1px solid var(--mg-border);
   border-radius: 8px;
   padding: 10px 12px;
@@ -80,7 +152,7 @@ body,
 .md-body pre code {
   background: transparent;
   padding: 0;
-  color: #e2e8f0;
+  color: var(--mg-code-text);
 }
 
 .md-body table {
@@ -98,7 +170,8 @@ body,
 }
 
 .md-body th {
-  background: rgba(30, 41, 59, 0.8);
+  background: var(--mg-table-th-bg);
+  color: var(--mg-heading);
 }
 
 ::-webkit-scrollbar {
@@ -106,7 +179,7 @@ body,
   height: 6px;
 }
 ::-webkit-scrollbar-thumb {
-  background: #334155;
+  background: var(--mg-scroll-thumb);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-track {

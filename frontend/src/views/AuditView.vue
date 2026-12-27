@@ -241,10 +241,10 @@ onMounted(() => loadAudit());
   margin: 0;
   padding: 12px;
   border-radius: 8px;
-  background: #070d19;
+  background: var(--mg-code-bg);
   border: 1px solid var(--mg-border);
   font-size: 12px;
   overflow: auto;
-  color: #cbd5e1;
+  color: var(--mg-code-text);
 }
 </style>

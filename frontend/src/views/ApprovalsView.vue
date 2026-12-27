@@ -255,10 +255,10 @@ onUnmounted(() => stopExecPoll());
   margin: 0;
   padding: 10px 12px;
   border-radius: 8px;
-  background: #070d19;
+  background: var(--mg-code-bg);
   border: 1px solid var(--mg-border);
   font-size: 12px;
   overflow-x: auto;
-  color: #cbd5e1;
+  color: var(--mg-code-text);
 }
 </style>

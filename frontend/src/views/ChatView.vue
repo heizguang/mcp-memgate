@@ -472,6 +472,7 @@ watch(
   background: var(--mg-surface);
   border: 1px solid var(--mg-border);
   border-radius: 12px;
+  box-shadow: var(--mg-card-shadow);
   overflow: hidden;
 }
 
@@ -513,8 +514,8 @@ watch(
 .bubble.user {
   align-self: flex-end;
   max-width: 82%;
-  background: rgba(2, 132, 199, 0.16);
-  border-color: rgba(56, 189, 248, 0.45);
+  background: var(--mg-user-bubble-bg);
+  border-color: var(--mg-user-bubble-border);
 }
 
 .bubble.assistant {
@@ -549,7 +550,7 @@ watch(
   padding: 7px 10px;
   margin-bottom: 8px;
   border-radius: 8px;
-  background: rgba(11, 17, 32, 0.7);
+  background: var(--mg-sub-bg);
   border: 1px solid var(--mg-border);
   font-size: 12px;
   color: var(--mg-muted);
@@ -559,10 +560,10 @@ watch(
   margin-bottom: 8px;
   padding: 7px 10px;
   border-radius: 8px;
-  background: rgba(34, 197, 94, 0.08);
-  border: 1px solid rgba(34, 197, 94, 0.3);
+  background: var(--mg-mem-bg);
+  border: 1px solid var(--mg-mem-border);
   font-size: 12px;
-  color: #bbf7d0;
+  color: var(--mg-mem-title);
 }
 
 .mem-box summary {
@@ -582,7 +583,7 @@ watch(
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  color: #e2e8f0;
+  color: var(--mg-text);
   line-height: 1.45;
 }
 
@@ -590,7 +591,7 @@ watch(
   margin-bottom: 8px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: rgba(11, 17, 32, 0.7);
+  background: var(--mg-sub-bg);
   border: 1px dashed var(--mg-border);
   font-size: 12px;
   color: var(--mg-muted);
@@ -617,8 +618,8 @@ watch(
 .tool-item {
   padding: 8px 10px;
   border-radius: 8px;
-  background: #0c1425;
-  border: 1px solid #223149;
+  background: var(--mg-tool-bg);
+  border: 1px solid var(--mg-tool-border);
 }
 
 .tool-head {
@@ -630,7 +631,7 @@ watch(
 
 .tool-args {
   font-size: 11.5px;
-  color: #93c5fd;
+  color: var(--mg-tool-args);
   word-break: break-all;
 }
 
@@ -649,31 +650,31 @@ watch(
   margin: 6px 0 0;
   padding: 8px 10px;
   border-radius: 6px;
-  background: #070d19;
+  background: var(--mg-code-bg);
   border: 1px solid var(--mg-border);
   font-size: 11.5px;
   max-height: 220px;
   overflow: auto;
-  color: #cbd5e1;
+  color: var(--mg-code-text);
 }
 
 .approval-banner {
   margin: 8px 0;
   padding: 12px 14px;
   border-radius: 9px;
-  border: 1px solid #f59e0b;
-  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid var(--mg-approval-border);
+  background: var(--mg-approval-bg);
 }
 
 .approval-title {
   font-weight: 700;
-  color: #fde68a;
+  color: var(--mg-approval-title);
   margin-bottom: 4px;
 }
 
 .approval-desc {
   font-size: 13px;
-  color: #fef3c7;
+  color: var(--mg-approval-desc);
   margin-bottom: 8px;
 }
 
@@ -684,7 +685,7 @@ watch(
   flex-wrap: wrap;
   gap: 8px;
   font-size: 12px;
-  color: #fcd34d;
+  color: var(--mg-approval-foot);
 }
 
 .streaming-hint {
@@ -699,13 +700,13 @@ watch(
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #38bdf8;
+  background: var(--mg-accent);
   animation: pulse 1.2s ease-in-out infinite;
 }
 
 .md-body.is-streaming::after {
   content: "▍";
-  color: #38bdf8;
+  color: var(--mg-accent);
   margin-left: 2px;
   animation: pulse 0.9s steps(2, start) infinite;
 }
@@ -723,7 +724,7 @@ watch(
 .quick-bar {
   padding: 8px 14px;
   border-top: 1px solid var(--mg-border);
-  background: rgba(11, 17, 32, 0.5);
+  background: var(--mg-sub-bg);
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
@@ -732,7 +733,7 @@ watch(
 .composer {
   padding: 12px 14px;
   border-top: 1px solid var(--mg-border);
-  background: var(--mg-bg);
+  background: var(--mg-surface);
   display: flex;
   gap: 10px;
   align-items: flex-end;

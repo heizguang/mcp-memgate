@@ -4,8 +4,10 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import zhCn from "element-plus/es/locale/lang/zh-cn";
 import { DEMO_ACCOUNT_PRESETS, useAuthStore } from "@/stores/auth";
+import { useThemeStore } from "@/stores/theme";
 
 const authStore = useAuthStore();
+const themeStore = useThemeStore();
 const route = useRoute();
 const router = useRouter();
 
@@ -241,10 +243,22 @@ onUnmounted(() => {
               >
                 <div style="display: flex; flex-direction: column; line-height: 1.3; padding: 2px 0">
                   <span>{{ item.label }}</span>
-                  <span style="font-size: 11px; color: #94a3b8">{{ item.roleDesc }}</span>
+                  <span style="font-size: 11px; color: var(--mg-muted)">{{ item.roleDesc }}</span>
                 </div>
               </el-option>
             </el-select>
+            <el-button
+              size="small"
+              class="theme-btn"
+              :title="themeStore.mode === 'light' ? '切换至深色工业模式' : '切换至清爽白色模式'"
+              @click="themeStore.toggleTheme"
+            >
+              <el-icon style="margin-right: 4px">
+                <Moon v-if="themeStore.mode === 'light'" />
+                <Sunny v-else />
+              </el-icon>
+              <span>{{ themeStore.mode === "light" ? "深色" : "白色" }}</span>
+            </el-button>
             <el-button size="small" class="hide-xs" @click="refreshAll">
               <el-icon style="margin-right: 4px"><Refresh /></el-icon>
               刷新
@@ -316,7 +330,7 @@ onUnmounted(() => {
 .brand-title {
   font-weight: 700;
   font-size: 15px;
-  color: #f8fafc;
+  color: var(--mg-heading);
 }
 
 .brand-sub {
@@ -354,13 +368,13 @@ onUnmounted(() => {
 }
 
 .nav-item:hover {
-  background: rgba(56, 189, 248, 0.08);
+  background: var(--mg-nav-hover);
 }
 
 .nav-item.active {
-  background: rgba(2, 132, 199, 0.22);
-  border-color: rgba(56, 189, 248, 0.45);
-  color: #7dd3fc;
+  background: var(--mg-nav-active-bg);
+  border-color: var(--mg-nav-active-border);
+  color: var(--mg-nav-active-text);
   font-weight: 600;
 }
 
@@ -410,7 +424,7 @@ onUnmounted(() => {
 
 .arch-note {
   font-size: 11px;
-  color: #64748b;
+  color: var(--mg-subtle);
 }
 
 .main-column {
@@ -452,7 +466,7 @@ onUnmounted(() => {
 .page-title {
   font-size: 15.5px;
   font-weight: 700;
-  color: #f8fafc;
+  color: var(--mg-heading);
   white-space: nowrap;
 }
 

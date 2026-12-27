@@ -14,8 +14,10 @@ import {
   Download,
   Expand,
   Monitor,
+  Moon,
   Refresh,
   Stamp,
+  Sunny,
 } from "@element-plus/icons-vue";
 
 import App from "./App.vue";
@@ -37,8 +39,10 @@ const USED_ICONS = {
   Download,
   Expand,
   Monitor,
+  Moon,
   Refresh,
   Stamp,
+  Sunny,
 };
 
 for (const [name, comp] of Object.entries(USED_ICONS)) {
