@@ -6,7 +6,9 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
+
+from app.infra.time_utils import to_iso_shanghai
 
 
 class UserRole(str, Enum):
@@ -63,6 +65,24 @@ class AuditDecision(str, Enum):
     REQUIRE_APPROVAL = "REQUIRE_APPROVAL"
 
 
+class DeviceStatus(str, Enum):
+    """工业设备运行状态枚举。"""
+
+    RUNNING = "RUNNING"
+    WARNING = "WARNING"
+    MAINTENANCE = "MAINTENANCE"
+    STOPPED = "STOPPED"
+
+
+class TicketStatus(str, Enum):
+    """工业维修工单状态枚举。"""
+
+    OPEN = "OPEN"
+    IN_PROGRESS = "IN_PROGRESS"
+    RESOLVED = "RESOLVED"
+    CLOSED = "CLOSED"
+
+
 class UserContext(BaseModel):
     """当前请求已认证的用户与租户上下文。"""
 
@@ -114,6 +134,10 @@ class ApprovalRequestOut(BaseModel):
     decided_at: datetime | None
     created_at: datetime
 
+    @field_serializer("expires_at", "decided_at", "created_at")
+    def _serialize_dt(self, value: datetime | None) -> str | None:
+        return to_iso_shanghai(value)
+
 
 class MemoryCandidateOut(BaseModel):
     """长期记忆候选输出模型。"""
@@ -133,6 +157,10 @@ class MemoryCandidateOut(BaseModel):
     created_at: datetime
     confirmed_at: datetime | None
 
+    @field_serializer("created_at", "confirmed_at")
+    def _serialize_dt(self, value: datetime | None) -> str | None:
+        return to_iso_shanghai(value)
+
 
 class AuditLogOut(BaseModel):
     """审计日志输出模型。"""
@@ -149,3 +177,7 @@ class AuditLogOut(BaseModel):
     detail_json: dict[str, Any] | None
     latency_ms: int
     created_at: datetime
+
+    @field_serializer("created_at")
+    def _serialize_dt(self, value: datetime | None) -> str | None:
+        return to_iso_shanghai(value)

@@ -29,8 +29,13 @@ os.environ.setdefault("MEM0_TELEMETRY", "false")
 
 
 def build_scoped_user_id(tenant_id: str, user_id: str) -> str:
-    """构造带厂区租户前缀的复合用户标识，实现物理级租户记忆隔离。"""
+    """构造带厂区租户前缀的个人作用域标识（用于个人偏好类记忆隔离）。"""
     return f"{tenant_id.strip()}:{user_id.strip()}"
+
+
+def build_tenant_scope_id(tenant_id: str) -> str:
+    """构造厂区级共享经验作用域标识（同厂区全员共享排障经验，跨厂区物理隔离）。"""
+    return f"tenant:{tenant_id.strip()}"
 
 
 def build_mem0_config(
@@ -150,11 +155,23 @@ class Mem0Adapter:
         category: str = "fault_exp",
         candidate_id: str | None = None,
     ) -> str:
-        """经人工确认后，使用 infer=False 将标准化记忆精准写入 Mem0 + Qdrant。"""
-        scoped_uid = build_scoped_user_id(tenant_id, user_id)
+        """经人工确认后，使用 infer=False 将标准化记忆精准写入 Mem0 + Qdrant。
+
+        经验共享策略：
+        - 故障排障/流程/规范（fault_exp / workflow / constraint）写入厂区共享命名空间 `tenant:{tenant_id}`，
+          同厂区全体工程师与主管均可跨会话召回复用，同时对其他厂区保持物理强隔离；
+        - 个人偏好（preference）写入 `tenant_id:user_id` 个人隔离命名空间。
+        """
+        scope = "user" if category == "preference" else "tenant"
+        scoped_uid = (
+            build_scoped_user_id(tenant_id, user_id)
+            if scope == "user"
+            else build_tenant_scope_id(tenant_id)
+        )
         metadata: dict[str, Any] = {
             "tenant_id": tenant_id,
             "raw_user_id": user_id,
+            "scope": scope,
             "category": category,
         }
         if device_code:
@@ -189,27 +206,32 @@ class Mem0Adapter:
         top_k: int | None = None,
         threshold: float | None = None,
     ) -> list[dict[str, Any]]:
-        """按租户+用户（及可选设备编号）检索长期排障经验，异常时自动降级返回空列表。"""
+        """检索当前厂区共享维修经验 + 个人偏好记忆（严格按 tenant_id 隔离，异常自动降级）。"""
         settings = get_settings()
         limit = top_k if top_k is not None else settings.memory_top_k
         min_score = threshold if threshold is not None else settings.memory_score_threshold
-        scoped_uid = build_scoped_user_id(tenant_id, user_id)
+        tenant_scope_uid = build_tenant_scope_id(tenant_id)
+        personal_scope_uid = build_scoped_user_id(tenant_id, user_id)
+        norm_device = device_code.strip().upper() if device_code else None
 
-        filters: dict[str, Any] = {"user_id": scoped_uid}
-        if device_code:
-            filters["device_code"] = device_code.strip().upper()
-
-        def _sync_search() -> Any:
+        def _sync_search_scope(scope_uid: str) -> list[dict[str, Any]]:
+            filters: dict[str, Any] = {"user_id": scope_uid}
+            if norm_device:
+                filters["device_code"] = norm_device
             mem = self._get_memory()
-            return mem.search(
+            raw_result = mem.search(
                 query,
                 top_k=limit,
                 filters=filters,
                 threshold=min_score,
             )
+            return raw_result.get("results", []) if isinstance(raw_result, dict) else list(raw_result or [])
 
         try:
-            raw_result = await asyncio.to_thread(_sync_search)
+            tenant_items, personal_items = await asyncio.gather(
+                asyncio.to_thread(_sync_search_scope, tenant_scope_uid),
+                asyncio.to_thread(_sync_search_scope, personal_scope_uid),
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Mem0 长期记忆检索异常，已自动降级为空上下文以保障主对话可用",
@@ -217,9 +239,8 @@ class Mem0Adapter:
             )
             return []
 
-        items = raw_result.get("results", []) if isinstance(raw_result, dict) else list(raw_result or [])
-        cleaned: list[dict[str, Any]] = []
-        for item in items:
+        merged: dict[str, dict[str, Any]] = {}
+        for item in [*tenant_items, *personal_items]:
             if not isinstance(item, dict):
                 continue
             meta = item.get("metadata") or {}
@@ -229,17 +250,19 @@ class Mem0Adapter:
             score = float(item.get("score") or 0.0)
             if score < min_score:
                 continue
-            cleaned.append(
-                {
-                    "id": str(item.get("id") or ""),
+            item_id = str(item.get("id") or "")
+            existing = merged.get(item_id)
+            if existing is None or score > existing["score"]:
+                merged[item_id] = {
+                    "id": item_id,
                     "memory": str(item.get("memory") or ""),
                     "score": round(score, 4),
                     "device_code": meta.get("device_code"),
                     "category": meta.get("category"),
                     "metadata": meta,
                 }
-            )
-        return cleaned[:limit]
+        ranked = sorted(merged.values(), key=lambda x: x["score"], reverse=True)
+        return ranked[:limit]
 
     async def delete_memory(self, memory_id: str) -> bool:
         """从 Mem0 + Qdrant 删除指定记忆条目。"""

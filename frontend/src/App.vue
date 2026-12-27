@@ -297,7 +297,7 @@ onUnmounted(() => {
 }
 
 .sidebar {
-  width: 236px;
+  width: 248px;
   flex-shrink: 0;
   background: var(--mg-surface);
   border-right: 1px solid var(--mg-border);
@@ -364,7 +364,15 @@ onUnmounted(() => {
 
 .nav-item span {
   flex: 1;
+  min-width: 0;
   text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nav-item :deep(.el-tag) {
+  flex-shrink: 0;
 }
 
 .nav-item:hover {

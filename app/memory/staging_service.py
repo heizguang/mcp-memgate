@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 import uuid
-from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -16,6 +15,7 @@ from app.agent.llm_client import AsyncLLMClient
 from app.config import get_settings
 from app.infra.db import db_transaction, get_session_factory
 from app.infra.logging_conf import get_logger
+from app.infra.time_utils import now_shanghai_naive
 from app.mcp_gateway.audit import add_audit_log
 from app.memory.mem0_adapter import Mem0Adapter, get_mem0_adapter
 from app.memory.pii_filter import inspect_pii
@@ -37,10 +37,11 @@ _EXTRACT_SYSTEM_PROMPT = """你是工业设备运维知识治理专家。
   "resolution": "精炼处理措施或规范动作"
 }
 规则：
-1. 若文本仅为寒暄、无实质运维经验或单纯提问，设 should_save 为 false。
-2. 禁止编造原文未提及的数据、故障码或零件型号。
-3. 结合本厂区设备台账对照表，将口语称呼（如“3号槽”“12号碱液泵”“1号排烟电机”“动力站空压机”）归一化为对应的标准 device_code。
-4. 全部使用简洁规范的中文工业术语，直接输出紧凑 JSON。"""
+1. 若文本仅为寒暄、单纯提问、或尚未落实验证的“申请/指令/提案”（如“请发起采购”“请下发停机”“请创建工单”“帮我查询”“记住测试备注码”），必须设 should_save 为 false！
+2. 仅当原文描述了**已实际发生并验证有效的现场排障结论、维修措施或班组作业规范**时，才设 should_save 为 true。
+3. 禁止编造原文未提及的数据、故障码或零件型号。
+4. 结合本厂区设备台账对照表，将口语称呼（如“3号槽”“12号碱液泵”“1号排烟电机”“动力站空压机”）归一化为对应的标准 device_code。
+5. 全部使用简洁规范的中文工业术语，直接输出紧凑 JSON。"""
 
 
 async def load_tenant_device_catalog(tenant_id: str) -> list[dict[str, str]]:
@@ -136,9 +137,71 @@ def format_four_elements(
     )
 
 
+_UNVERIFIED_REQUEST_CUES = (
+    "请发起",
+    "请创建",
+    "请下发",
+    "请帮我查",
+    "请查询",
+    "申请采购",
+    "发起采购",
+    "紧急采购",
+    "停机检修通知",
+    "创建高优先级",
+    "创建维修工单",
+)
+
+_VERIFIED_OUTCOME_CUES = (
+    "换了",
+    "更换",
+    "清洗",
+    "清理",
+    "紧固",
+    "加注",
+    "复装",
+    "好了",
+    "稳住了",
+    "稳回",
+    "降到",
+    "恢复正常",
+    "已解决",
+    "处理完毕",
+    "习惯",
+    "偏好",
+    "统一按",
+    "顺序填报",
+    "巡检习惯",
+    "规范",
+)
+
+
+def is_unverified_request_text(raw_text: str) -> bool:
+    """判断输入是否为尚未验证的工单/采购/停机指令，避免污染长期记忆候选池。"""
+    text = raw_text.strip()
+    has_request = any(cue in text for cue in _UNVERIFIED_REQUEST_CUES)
+    has_verified = any(cue in text for cue in _VERIFIED_OUTCOME_CUES)
+    return has_request and not has_verified
+
+
+def _text_bigrams(text: str) -> set[str]:
+    cleaned = re.sub(r"[\s:：|,，。；;()（）\-]+", "", text.lower())
+    if len(cleaned) < 2:
+        return {cleaned} if cleaned else set()
+    return {cleaned[i : i + 2] for i in range(len(cleaned) - 1)}
+
+
+def _bigram_jaccard(a: str, b: str) -> float:
+    sa, sb = _text_bigrams(a), _text_bigrams(b)
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / len(sa | sb)
+
+
 def _rule_extract_four_elements(raw_text: str, device_code: str | None = None) -> dict[str, Any]:
     """轻量确定性规则抽取（作为无网络/单测或 LLM 异常时的可靠兜底）。"""
     text = raw_text.strip()
+    if is_unverified_request_text(text):
+        return {"should_save": False}
     detected_code = device_code
     if not detected_code:
         m = _DEVICE_CODE_RE.search(text)
@@ -157,9 +220,8 @@ def _rule_extract_four_elements(raw_text: str, device_code: str | None = None) -
         elif "2号" in text and "传送带" in text:
             detected_code = "CONV-02"
 
-    # 判断是否包含明确运维经验信号
-    exp_signals = ("换了", "更换", "清洗", "清理", "紧固", "排", "加注", "修", "好了", "恢复", "习惯", "偏好", "规范", "降到", "稳回", "压差", "抖动", "告警", "故障")
-    if len(text) < 8 or not any(sig in text for sig in exp_signals):
+    # 判断是否包含明确运维经验信号（仅限已验证处理结果或班组作业规范）
+    if len(text) < 8 or not any(sig in text for sig in _VERIFIED_OUTCOME_CUES):
         return {"should_save": False}
 
     category = "fault_exp"
@@ -279,15 +341,17 @@ class MemoryStagingService:
         use_llm: bool = True,
     ) -> MemoryCandidate | None:
         """从口语反馈中抽取候选记忆并执行 PII 闸门校验，写入 `memory_candidates`。"""
-        # 1. 第一道安全闸门：先扫描原始输入！命中敏感信息立即阻断，绝不发给外部 LLM 或入向量库
+        # 1. 第一道安全闸门：先扫描原始输入！命中敏感信息立即阻断，绝不落存原始明文或发给外部 LLM
         raw_pii = inspect_pii(raw_text)
         if raw_pii.flagged:
             candidate_id = f"mc-{uuid.uuid4().hex[:16]}"
+            fingerprint = raw_pii.raw_sha256[:16]
+            # 严禁将敏感原文持久化至数据库，仅留存命中规则与不可逆指纹便于审计核查
             sanitized_content = (
-                f"[敏感信息已拦截，命中规则: {','.join(raw_pii.matched_rules)}] "
-                f"{raw_pii.sanitized_text}"
+                f"[PII安全拦截] 命中规则: {','.join(raw_pii.matched_rules)} | "
+                f"原文指纹: sha256:{fingerprint}（敏感原文已销毁，严禁落库与入向量库）"
             )
-            content_hash = compute_content_hash(sanitized_content)
+            content_hash = compute_content_hash(f"pii:{fingerprint}:{','.join(raw_pii.matched_rules)}")
             candidate = MemoryCandidate(
                 candidate_id=candidate_id,
                 tenant_id=tenant_id,
@@ -308,14 +372,19 @@ class MemoryStagingService:
                 audit_detail={
                     "candidate_id": candidate_id,
                     "matched_rules": raw_pii.matched_rules,
-                    "reason": "原始维修反馈命中 PII/密钥敏感规则，已阻断入库",
+                    "raw_sha256_prefix": fingerprint,
+                    "reason": "原始维修反馈命中 PII/密钥敏感规则，敏感原文已销毁并阻断入库",
                 },
             )
             logger.warning(
-                "候选记忆命中敏感信息规则，已标记 BLOCKED_PII",
+                "候选记忆命中敏感信息规则，敏感原文已销毁并标记 BLOCKED_PII",
                 extra={"extra_fields": {"candidate_id": saved.candidate_id, "rules": raw_pii.matched_rules}},
             )
             return saved
+
+        # 1.5 防记忆污染闸门：拒绝将未验证的派单/停机/采购请求写入候选池
+        if is_unverified_request_text(raw_text):
+            return None
 
         # 2. 四要素标准化抽取（自动携带当前厂区设备台账执行实体归一化）
         extracted = await extract_structured_experience(
@@ -348,15 +417,28 @@ class MemoryStagingService:
         if out_pii.flagged:
             status = MemoryStatus.BLOCKED_PII.value
             pii_flag = 1
-            final_content = out_pii.sanitized_text
+            fingerprint = out_pii.raw_sha256[:16]
+            final_content = (
+                f"[PII安全拦截] 命中规则: {','.join(out_pii.matched_rules)} | "
+                f"原文指纹: sha256:{fingerprint}（二次复检拦截，敏感内容已销毁）"
+            )
             audit_action = "MEMORY_BLOCK_PII"
             audit_decision = AuditDecision.DENY
             audit_detail: dict[str, Any] = {
                 "candidate_id": candidate_id,
                 "matched_rules": out_pii.matched_rules,
+                "raw_sha256_prefix": fingerprint,
                 "reason": "抽取结果二次复检命中敏感规则",
             }
         else:
+            # 3.5 语义去重校验：同厂区同设备若已有高度相似的 PENDING/CONFIRMED 经验，直接复用不重复污染候选池
+            dup = await self._find_near_duplicate(tenant_id, final_code, formatted)
+            if dup is not None:
+                logger.info(
+                    "检测到同厂区高度相似的候选/已确认记忆，已自动去重复用",
+                    extra={"extra_fields": {"existing_candidate_id": dup.candidate_id, "device_code": final_code}},
+                )
+                return dup
             status = MemoryStatus.PENDING.value
             pii_flag = 0
             final_content = formatted
@@ -387,6 +469,29 @@ class MemoryStagingService:
             audit_decision=audit_decision,
             audit_detail=audit_detail,
         )
+
+    async def _find_near_duplicate(
+        self,
+        tenant_id: str,
+        device_code: str | None,
+        formatted_content: str,
+    ) -> MemoryCandidate | None:
+        """检查同厂区同设备是否已存在高相似度候选或已确认经验（Jaccard >= 0.68 去重）。"""
+        factory = get_session_factory()
+        async with factory() as session:
+            stmt = select(MemoryCandidate).where(
+                MemoryCandidate.tenant_id == tenant_id,
+                MemoryCandidate.status.in_(
+                    [MemoryStatus.PENDING.value, MemoryStatus.CONFIRMED.value]
+                ),
+            )
+            if device_code:
+                stmt = stmt.where(MemoryCandidate.device_code == device_code)
+            existing_rows = (await session.execute(stmt.limit(50))).scalars().all()
+        for row in existing_rows:
+            if _bigram_jaccard(row.content, formatted_content) >= 0.68:
+                return row
+        return None
 
     async def _persist_candidate(
         self,
@@ -448,6 +553,8 @@ class MemoryStagingService:
             )
         if candidate is None:
             raise LookupError(f"未找到候选记忆 {candidate_id}（或不属于当前厂区租户）")
+        if operator_role == UserRole.VIEWER:
+            raise PermissionError("权限不足：只读巡检员（viewer）禁止确认写入长期记忆")
         if operator_role != UserRole.ADMIN and candidate.user_id != operator_user_id:
             raise PermissionError("无权确认其他工程师的候选记忆")
         if candidate.status == MemoryStatus.BLOCKED_PII.value or candidate.pii_flagged:
@@ -482,7 +589,7 @@ class MemoryStagingService:
                 raise LookupError(f"候选记忆 {candidate_id} 已不存在")
             db_obj.status = MemoryStatus.CONFIRMED.value
             db_obj.mem0_memory_id = mem0_id
-            db_obj.confirmed_at = datetime.now()
+            db_obj.confirmed_at = now_shanghai_naive()
             add_audit_log(
                 session,
                 trace_id=trace_id,
@@ -519,6 +626,8 @@ class MemoryStagingService:
             )
             if db_obj is None:
                 raise LookupError(f"未找到候选记忆 {candidate_id}")
+            if operator_role == UserRole.VIEWER:
+                raise PermissionError("权限不足：只读巡检员（viewer）禁止审核候选记忆")
             if operator_role != UserRole.ADMIN and db_obj.user_id != operator_user_id:
                 raise PermissionError("无权操作其他工程师的候选记忆")
             if db_obj.status == MemoryStatus.CONFIRMED.value:
@@ -557,6 +666,8 @@ class MemoryStagingService:
             )
         if existing is None:
             raise LookupError(f"未找到候选记忆 {candidate_id}")
+        if operator_role == UserRole.VIEWER:
+            raise PermissionError("权限不足：只读巡检员（viewer）禁止删除长期记忆")
         if operator_role != UserRole.ADMIN and existing.user_id != operator_user_id:
             raise PermissionError("无权删除其他工程师的记忆")
 

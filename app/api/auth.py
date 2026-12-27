@@ -1,17 +1,26 @@
-"""身份认证与 JWT 签发接口（支持多厂区租户三级角色登录）。"""
+"""身份认证与 JWT 签发/登出吊销接口（支持登录防暴力破解限流与多厂区三级角色登录）。"""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import db_session_dep, get_current_user
-from app.infra.security import create_access_token, verify_password
+from app.api.deps import (
+    AuthenticatedPrincipal,
+    db_session_dep,
+    get_current_principal,
+    get_current_user,
+)
+from app.config import get_settings
+from app.infra.logging_conf import get_logger
+from app.infra.redis_client import SlidingWindowRateLimiter
+from app.infra.security import create_access_token, revoke_token_jti, verify_password
 from app.models.orm import User
 from app.models.schemas import UserContext
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1/auth", tags=["身份认证"])
 
 
@@ -37,9 +46,32 @@ class LoginResponse(BaseModel):
 @router.post("/login", response_model=LoginResponse, summary="多租户角色登录并签发 JWT")
 async def login(
     req: LoginRequest,
+    request: Request,
     session: AsyncSession = Depends(db_session_dep),
 ) -> LoginResponse:
-    """校验租户账号与 PBKDF2 密码哈希，返回带租户与角色声明的 JWT 令牌。"""
+    """校验租户账号与 PBKDF2 密码哈希（带分钟级滑动窗口防爆破限流），返回带 jti 的 JWT。"""
+    settings = get_settings()
+    client_ip = (
+        request.headers.get("X-Real-IP")
+        or (request.client.host if request.client else "local")
+    ).strip()
+    try:
+        allowed, _ = await SlidingWindowRateLimiter().check_and_record(
+            tenant_id=req.tenant_id.strip(),
+            user_id=f"ip:{client_ip}:{req.account.strip()}",
+            tool_name="auth_login",
+            limit_per_min=settings.login_rate_limit_per_min,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="登录尝试过于频繁，请 1 分钟后重试",
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("登录限流检查降级放行", extra={"extra_fields": {"error": str(exc)}})
+
     user = await session.scalar(
         select(User).where(
             User.tenant_id == req.tenant_id.strip(),
@@ -67,6 +99,15 @@ async def login(
     )
 
 
+@router.post("/logout", summary="主动注销当前 JWT 令牌（写入 Redis 吊销黑名单）")
+async def logout(
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> dict[str, object]:
+    """吊销当前 JWT，后续携带该旧令牌的请求将立即返回 401。"""
+    await revoke_token_jti(principal.jti, principal.exp)
+    return {"logged_out": True, "message": "当前会话令牌已注销吊销"}
+
+
 @router.get("/me", response_model=UserContext, summary="获取当前登录用户上下文")
 async def get_me(user: UserContext = Depends(get_current_user)) -> UserContext:
     """返回当前 JWT 对应的租户、用户与角色信息。"""
@@ -77,7 +118,12 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> UserContext:
 async def list_demo_accounts(
     session: AsyncSession = Depends(db_session_dep),
 ) -> dict[str, object]:
-    """供演示控制台展示可切换的厂区角色清单。"""
+    """供演示控制台展示可切换的厂区角色清单（生产环境可通过 ENABLE_DEMO_ACCOUNTS=false 关闭）。"""
+    if not get_settings().enable_demo_accounts:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="生产环境已关闭演示账号枚举接口",
+        )
     rows = (
         (
             await session.execute(

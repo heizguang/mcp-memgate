@@ -16,7 +16,7 @@ from app.infra.logging_conf import (
     reset_log_context,
     trace_id_var,
 )
-from app.infra.security import AuthError, decode_access_token
+from app.infra.security import AuthError, decode_access_token, is_token_revoked
 from app.models.schemas import UserContext, UserRole
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -24,17 +24,19 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 
 @dataclass(frozen=True)
 class AuthenticatedPrincipal:
-    """包含经校验 UserContext 与原始 JWT（用于向 FastMCP 网关安全透传）。"""
+    """包含经校验 UserContext、原始 JWT 与 jti/exp 声明（支持透传网关与登出吊销）。"""
 
     user: UserContext
     access_token: str
+    jti: str = ""
+    exp: int = 0
 
 
 async def get_current_principal(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> AsyncIterator[AuthenticatedPrincipal]:
-    """解析并校验 Authorization Bearer JWT，向当前请求日志上下文注入 tenant_id 与 user_id。"""
+    """解析并校验 Authorization Bearer JWT（含吊销校验），向当前请求日志上下文注入租户与用户。"""
     if credentials is None or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -48,6 +50,12 @@ async def get_current_principal(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
         ) from exc
+
+    if claims.get("jti") and await is_token_revoked(str(claims["jti"])):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="该登录令牌已注销失效，请重新登录",
+        )
 
     current_trace = trace_id_var.get()
     if not current_trace or current_trace == "-":
@@ -66,7 +74,12 @@ async def get_current_principal(
         user_id=user_ctx.user_id,
     )
     try:
-        yield AuthenticatedPrincipal(user=user_ctx, access_token=token)
+        yield AuthenticatedPrincipal(
+            user=user_ctx,
+            access_token=token,
+            jti=str(claims.get("jti") or ""),
+            exp=int(claims.get("exp") or 0),
+        )
     finally:
         reset_log_context(tokens)
 

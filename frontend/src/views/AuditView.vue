@@ -6,14 +6,16 @@ import { apiService } from "@/api/services";
 import { useAuthStore } from "@/stores/auth";
 import type { AuditLogItem } from "@/types";
 
-const ACTION_PRESETS = [
-  "TOOL_CALL",
-  "POLICY_DENY",
-  "APPROVAL_REQUEST",
-  "APPROVAL_DECISION",
-  "MEMORY_PII_BLOCK",
-  "MEMORY_CONFIRM",
-  "RATE_LIMIT_DENY",
+const FALLBACK_ACTIONS = [
+  { value: "CHAT_COMPLETE", label: "CHAT_COMPLETE（对话闭环完成）" },
+  { value: "TOOL_CALL", label: "TOOL_CALL（MCP 工具调用）" },
+  { value: "TOOL_EXEC_DONE", label: "TOOL_EXEC_DONE（异步执行成功）" },
+  { value: "POLICY_DENY", label: "POLICY_DENY（策略/RBAC/限流拦截）" },
+  { value: "APPROVAL", label: "APPROVAL（主管审批决策）" },
+  { value: "MEMORY_RECALL", label: "MEMORY_RECALL（Mem0 跨会话召回）" },
+  { value: "MEMORY_STAGE", label: "MEMORY_STAGE（记忆暂存落库）" },
+  { value: "MEMORY_COMMIT", label: "MEMORY_COMMIT（人工确认入 Mem0）" },
+  { value: "MEMORY_BLOCK_PII", label: "MEMORY_BLOCK_PII（PII/密钥闸门拦截）" },
 ];
 
 const authStore = useAuthStore();
@@ -23,10 +25,23 @@ const loading = ref(false);
 const traceId = ref("");
 const decisionFilter = ref("");
 const actionFilter = ref("");
+const actionOptions = ref<Array<{ value: string; label: string }>>(FALLBACK_ACTIONS);
 const logs = ref<AuditLogItem[]>([]);
 
 const detailVisible = ref(false);
 const activeLog = ref<AuditLogItem | null>(null);
+
+async function loadMeta(): Promise<void> {
+  if (!authStore.isAuthenticated) return;
+  try {
+    const meta = await apiService.getAuditMeta();
+    if (meta.action_types?.length) {
+      actionOptions.value = meta.action_types;
+    }
+  } catch {
+    // 降级使用兜底清单
+  }
+}
 
 async function loadAudit(): Promise<void> {
   if (!authStore.isAuthenticated) return;
@@ -100,8 +115,8 @@ watch(
   { immediate: true }
 );
 
-watch(() => authStore.authVersion, () => loadAudit());
-onMounted(() => loadAudit());
+watch(() => authStore.authVersion, () => { loadMeta(); loadAudit(); });
+onMounted(() => { loadMeta(); loadAudit(); });
 </script>
 
 <template>
@@ -130,10 +145,10 @@ onMounted(() => loadAudit());
             clearable
             filterable
             allow-create
-            style="width: 165px"
+            style="width: 205px"
             @change="loadAudit"
           >
-            <el-option v-for="act in ACTION_PRESETS" :key="act" :label="act" :value="act" />
+            <el-option v-for="act in actionOptions" :key="act.value" :label="act.label" :value="act.value" />
           </el-select>
           <el-button size="small" type="primary" :loading="loading" @click="loadAudit">查询</el-button>
           <el-button size="small" @click="resetFilters">重置</el-button>
@@ -145,23 +160,29 @@ onMounted(() => loadAudit());
       </div>
     </template>
 
-    <el-table :data="logs" v-loading="loading" size="small" stripe empty-text="当前暂无匹配的审计记录">
-      <el-table-column prop="created_at" label="时间" width="175" />
-      <el-table-column prop="trace_id" label="全链路 trace_id" width="185">
+    <el-table
+      :data="logs"
+      v-loading="loading"
+      size="small"
+      stripe
+      :empty-text="loading ? '正在加载不可变审计日志...' : '当前暂无匹配的审计记录'"
+    >
+      <el-table-column prop="created_at" label="时间" width="175" show-overflow-tooltip />
+      <el-table-column prop="trace_id" label="全链路 trace_id" width="175" show-overflow-tooltip>
         <template #default="{ row }">
           <el-link type="primary" :underline="false" class="mono" @click="traceId = row.trace_id; loadAudit()">
             {{ row.trace_id }}
           </el-link>
         </template>
       </el-table-column>
-      <el-table-column prop="user_id" label="操作用户" width="115" />
-      <el-table-column prop="action_type" label="动作类型" width="145">
+      <el-table-column prop="user_id" label="操作用户" width="105" />
+      <el-table-column prop="action_type" label="动作类型" width="150">
         <template #default="{ row }"><span class="mono">{{ row.action_type }}</span></template>
       </el-table-column>
-      <el-table-column prop="target" label="目标对象" width="185">
+      <el-table-column prop="target" label="目标对象" width="165" show-overflow-tooltip>
         <template #default="{ row }"><span class="mono">{{ row.target }}</span></template>
       </el-table-column>
-      <el-table-column prop="decision" label="策略决策" width="145">
+      <el-table-column prop="decision" label="策略决策" width="135">
         <template #default="{ row }">
           <el-tag size="small" :type="decisionTagType(row.decision)" effect="dark">{{ row.decision }}</el-tag>
         </template>
@@ -169,12 +190,12 @@ onMounted(() => loadAudit());
       <el-table-column prop="latency_ms" label="耗时" width="75">
         <template #default="{ row }"><span class="mono">{{ row.latency_ms }}ms</span></template>
       </el-table-column>
-      <el-table-column label="脱敏详情" min-width="210">
+      <el-table-column label="脱敏详情" min-width="170" show-overflow-tooltip>
         <template #default="{ row }">
           <span class="mono detail-text">{{ row.detail_json ? JSON.stringify(row.detail_json).slice(0, 120) : "-" }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="80" fixed="right">
+      <el-table-column label="操作" width="70">
         <template #default="{ row }">
           <el-button size="small" link type="primary" @click="inspectDetail(row as AuditLogItem)">详情</el-button>
         </template>

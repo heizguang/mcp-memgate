@@ -9,13 +9,14 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import hashlib
 import json
 import os
 import random
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -24,12 +25,22 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 
 from app.infra.db import close_db, db_transaction, get_session_factory, ping_db
 from app.infra.logging_conf import get_logger, setup_logging
-from app.models.orm import Device, DeviceMetric, User
+from app.infra.time_utils import now_shanghai_naive
+from app.models.orm import (
+    ApprovalRequest,
+    AuditLog,
+    Device,
+    DeviceMetric,
+    MaintenanceTicket,
+    MemoryCandidate,
+    ToolExecution,
+    User,
+)
 
 logger = get_logger(__name__)
 
@@ -87,8 +98,9 @@ METRIC_TEMPLATES = {
         ("PRESSURE", "MPa", (0.78, 0.92), (0.62, 0.72), (0.40, 0.56), "E-PRES-02"),
     ],
     "高压电机": [
+        ("TEMPERATURE", "℃", (55.0, 72.0), (78.0, 88.0), (93.0, 106.0), "E-TEMP-02"),
         ("CURRENT", "A", (110.0, 130.0), (138.0, 152.0), (160.0, 185.0), "E-CURR-02"),
-        ("TEMPERATURE", "℃", (55.0, 72.0), (78.0, 88.0), (92.0, 108.0), "E-TEMP-02"),
+        ("VIBRATION", "mm/s", (1.1, 3.2), (4.6, 6.2), (7.1, 10.2), "E-VIB-01"),
     ],
     "空压机": [
         ("PRESSURE", "MPa", (0.72, 0.82), (0.60, 0.68), (0.45, 0.57), "E-PRES-01"),
@@ -220,74 +232,97 @@ async def seed_users_and_devices() -> None:
     logger.info("已幂等写入演示用户与设备台账", extra={"extra_fields": {"users": len(DEMO_USERS), "devices": len(DEMO_DEVICES)}})
 
 
-async def seed_device_metrics(total_records: int = 500) -> int:
-    """生成 500 条工业传感器运行指标与告警数据（若已达目标条数则跳过，避免重复膨胀）。"""
+async def reset_demo_runtime_tables() -> None:
+    """一键清空演示期间产生的动态工单、审批、执行流水、候选记忆、审计与旧指标，恢复干净初始态。"""
+    async with db_transaction() as session:
+        await session.execute(delete(MaintenanceTicket))
+        await session.execute(delete(ApprovalRequest))
+        await session.execute(delete(ToolExecution))
+        await session.execute(delete(MemoryCandidate))
+        await session.execute(delete(AuditLog))
+        await session.execute(delete(DeviceMetric))
+    logger.info("已清空动态业务表与旧传感器指标，准备重新灌入最新基线数据")
+
+
+async def seed_device_metrics(total_records: int = 600, *, force_refresh: bool = False) -> int:
+    """生成 600 条覆盖全部设备与多指标类型的最新 24 小时传感器运行指标与告警数据。"""
     factory = get_session_factory()
     async with factory() as session:
         existing_count = await session.scalar(select(func.count()).select_from(DeviceMetric))
-        if existing_count and existing_count >= total_records:
+        if not force_refresh and existing_count and existing_count >= 500:
             logger.info(
                 "device_metrics 已有足够数据，跳过重复灌库",
                 extra={"extra_fields": {"existing_count": existing_count}},
             )
             return int(existing_count)
 
-    rng = random.Random(20261222)
-    now = datetime.now().replace(microsecond=0)
+    if force_refresh:
+        async with db_transaction() as session:
+            await session.execute(delete(DeviceMetric))
+
+    rng = random.Random(20261227)
+    now = now_shanghai_naive().replace(microsecond=0)
     rows: list[DeviceMetric] = []
+    device_count = len(DEMO_DEVICES)
+    rounds = max(1, total_records // device_count)
 
-    for idx in range(total_records):
-        tenant_id, device_code, _, device_type, _, dev_status, _ = DEMO_DEVICES[idx % len(DEMO_DEVICES)]
-        templates = METRIC_TEMPLATES[device_type]
-        metric_type, unit, normal_r, warn_r, crit_r, fault_code = templates[idx % len(templates)]
+    for round_idx in range(rounds):
+        for dev_idx, (tenant_id, device_code, _, device_type, _, dev_status, _) in enumerate(DEMO_DEVICES):
+            templates = METRIC_TEMPLATES[device_type]
+            # 使用轮次编号轮询指标类型，彻底修复偶设备数导致单设备仅有一种指标的同奇偶缺陷
+            metric_type, unit, normal_r, warn_r, crit_r, fault_code = templates[
+                round_idx % len(templates)
+            ]
 
-        # 处于 WARNING 状态的设备提高告警占比，便于演示故障诊断
-        roll = rng.random()
-        if dev_status == "WARNING":
-            if roll < 0.35:
-                alarm_level = "CRITICAL"
-                val = rng.uniform(*crit_r)
-                alarm_code = fault_code
-            elif roll < 0.70:
-                alarm_level = "WARN"
-                val = rng.uniform(*warn_r)
-                alarm_code = fault_code
+            # 处于 WARNING 状态的设备提高告警占比，且最新几轮确定性包含核心故障码便于复现
+            roll = rng.random()
+            if dev_status == "WARNING":
+                if round_idx >= rounds - len(templates) or roll < 0.38:
+                    alarm_level = "CRITICAL"
+                    val = rng.uniform(*crit_r)
+                    alarm_code = fault_code
+                elif roll < 0.72:
+                    alarm_level = "WARN"
+                    val = rng.uniform(*warn_r)
+                    alarm_code = fault_code
+                else:
+                    alarm_level = "NORMAL"
+                    val = rng.uniform(*normal_r)
+                    alarm_code = None
             else:
-                alarm_level = "NORMAL"
-                val = rng.uniform(*normal_r)
-                alarm_code = None
-        else:
-            if roll < 0.08:
-                alarm_level = "CRITICAL"
-                val = rng.uniform(*crit_r)
-                alarm_code = fault_code
-            elif roll < 0.22:
-                alarm_level = "WARN"
-                val = rng.uniform(*warn_r)
-                alarm_code = fault_code
-            else:
-                alarm_level = "NORMAL"
-                val = rng.uniform(*normal_r)
-                alarm_code = None
+                if roll < 0.06:
+                    alarm_level = "CRITICAL"
+                    val = rng.uniform(*crit_r)
+                    alarm_code = fault_code
+                elif roll < 0.18:
+                    alarm_level = "WARN"
+                    val = rng.uniform(*warn_r)
+                    alarm_code = fault_code
+                else:
+                    alarm_level = "NORMAL"
+                    val = rng.uniform(*normal_r)
+                    alarm_code = None
 
-        recorded_at = now - timedelta(minutes=(total_records - idx) * 10)
-        rows.append(
-            DeviceMetric(
-                tenant_id=tenant_id,
-                device_code=device_code,
-                metric_type=metric_type,
-                metric_value=Decimal(f"{val:.2f}"),
-                unit=unit,
-                alarm_level=alarm_level,
-                alarm_code=alarm_code,
-                recorded_at=recorded_at,
+            # 均匀分布于最近 24 小时，最新一条距今仅 2~10 分钟
+            minutes_ago = max(2, (rounds - 1 - round_idx) * 45 + (dev_idx % 9))
+            recorded_at = now - timedelta(minutes=minutes_ago)
+            rows.append(
+                DeviceMetric(
+                    tenant_id=tenant_id,
+                    device_code=device_code,
+                    metric_type=metric_type,
+                    metric_value=Decimal(f"{val:.2f}"),
+                    unit=unit,
+                    alarm_level=alarm_level,
+                    alarm_code=alarm_code,
+                    recorded_at=recorded_at,
+                )
             )
-        )
 
     async with db_transaction() as session:
         session.add_all(rows)
 
-    logger.info("成功灌入设备传感器运行指标与告警记录", extra={"extra_fields": {"inserted": len(rows)}})
+    logger.info("成功灌入多指标最新传感器运行指标与告警记录", extra={"extra_fields": {"inserted": len(rows)}})
     return len(rows)
 
 
@@ -341,7 +376,12 @@ def generate_colloquial_dataset(output_path: Path) -> int:
 
 
 async def main() -> None:
-    """执行全量工业模拟数据初始化。"""
+    """执行全量工业模拟数据初始化（支持 --reset 恢复干净演示基线、--refresh-metrics 仅刷新最新时间戳指标）。"""
+    parser = argparse.ArgumentParser(description="MCP-MemGate 工业模拟数据初始化与演示环境重置脚本")
+    parser.add_argument("--reset", action="store_true", help="清空动态工单/审批/记忆/审计并重置全部演示数据")
+    parser.add_argument("--refresh-metrics", action="store_true", help="仅重建最新 24 小时多指标传感器数据")
+    args = parser.parse_args()
+
     setup_logging(os.getenv("LOG_LEVEL", "INFO"))
     dataset_path = PROJECT_ROOT / "scripts" / "seed_colloquial_records_100.jsonl"
     generate_colloquial_dataset(dataset_path)
@@ -360,9 +400,14 @@ async def main() -> None:
         return
 
     try:
+        if args.reset:
+            await reset_demo_runtime_tables()
         await seed_users_and_devices()
-        metric_count = await seed_device_metrics(500)
-        logger.info("工业模拟数据灌库全部完成", extra={"extra_fields": {"device_metrics": metric_count}})
+        metric_count = await seed_device_metrics(600, force_refresh=(args.reset or args.refresh_metrics))
+        logger.info(
+            "工业模拟数据灌库全部完成",
+            extra={"extra_fields": {"device_metrics": metric_count, "reset": args.reset}},
+        )
     finally:
         await close_db()
 

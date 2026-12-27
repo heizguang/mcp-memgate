@@ -11,12 +11,12 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
 
 from app.infra.db import db_transaction
+from app.infra.time_utils import now_shanghai
 from app.models.orm import Device
 
 
@@ -88,7 +88,7 @@ async def execute_dispatch_shutdown_notice(
         workshop = device.workshop
         device_name = device.device_name
 
-    notice_no = f"SD-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
+    notice_no = f"SD-{now_shanghai().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
     return {
         "notice_no": notice_no,
         "execution_id": execution_id,
@@ -130,7 +130,7 @@ async def execute_request_spare_parts_purchase(
             raise ValueError(f"租户 {tenant_id} 不存在设备 {device_code}，无法提交备件采购单")
         workshop = device.workshop
 
-    po_no = f"PO-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
+    po_no = f"PO-{now_shanghai().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
     return {
         "purchase_order_no": po_no,
         "execution_id": execution_id,

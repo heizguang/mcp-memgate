@@ -39,6 +39,9 @@ const drawerVisible = ref(false);
 const drawerLoading = ref(false);
 const activeDevice = ref<DeviceItem | null>(null);
 const activeMetrics = ref<DeviceMetricItem[]>([]);
+const metricsLatestAt = ref<string | null>(null);
+const metricsAgeMinutes = ref<number | null>(null);
+const metricsIsStale = ref(false);
 const alarmOnly = ref(false);
 
 // 零依赖 SVG 工业遥测折线趋势卡片（按指标类型自动分组）
@@ -131,6 +134,9 @@ async function fetchMetrics(): Promise<void> {
       limit: 40,
     });
     activeMetrics.value = res.metrics;
+    metricsLatestAt.value = res.latest_recorded_at;
+    metricsAgeMinutes.value = res.data_age_minutes;
+    metricsIsStale.value = res.is_stale;
   } catch (err) {
     ElMessage.error(`加载传感器指标失败：${(err as Error).message}`);
   } finally {
@@ -172,31 +178,34 @@ onMounted(() => loadData());
 
 <template>
   <div class="devices-page">
-    <!-- 顶部 KPI 总览卡片（点击可联动筛选或直达模块） -->
+    <!-- 顶部 KPI 总览卡片（覆盖全部设备状态并标明角色统计口径） -->
     <div v-if="authStore.overview" class="kpi-grid">
       <div class="kpi-card clickable" @click="filterByStatus('')">
-        <div class="kpi-label">本厂区设备总数（点击看全部）</div>
+        <div class="kpi-label">本厂区设备总数（运行 {{ authStore.overview.device_running ?? "-" }}）</div>
         <div class="kpi-value">{{ authStore.overview.device_total }}</div>
       </div>
       <div class="kpi-card warn clickable" @click="filterByStatus('WARNING')">
         <div class="kpi-label">告警中设备（点击筛选）</div>
         <div class="kpi-value">{{ authStore.overview.device_warning }}</div>
       </div>
+      <div class="kpi-card clickable" @click="filterByStatus(authStore.overview.device_stopped ? 'STOPPED' : 'MAINTENANCE')">
+        <div class="kpi-label">维护 {{ authStore.overview.device_maintenance }} / 停机 {{ authStore.overview.device_stopped ?? 0 }}</div>
+        <div class="kpi-value">{{ authStore.overview.device_maintenance + (authStore.overview.device_stopped ?? 0) }}</div>
+      </div>
       <div class="kpi-card danger clickable" @click="router.push('/approvals')">
-        <div class="kpi-label">待审批高危单（点击处理）</div>
+        <div class="kpi-label">待审批高危单（{{ authStore.isAdmin ? "全厂区" : "本人" }}）</div>
         <div class="kpi-value">{{ authStore.overview.pending_approvals }}</div>
       </div>
       <div class="kpi-card primary">
-        <div class="kpi-label">在办维修工单</div>
+        <div class="kpi-label">在办维修工单（全厂区）</div>
         <div class="kpi-value">{{ authStore.overview.open_tickets }}</div>
       </div>
       <div class="kpi-card ok clickable" @click="router.push('/memories')">
-        <div class="kpi-label">已确认长期记忆 (Mem0)</div>
-        <div class="kpi-value">{{ authStore.overview.confirmed_memories }}</div>
-      </div>
-      <div class="kpi-card clickable" @click="router.push('/memories')">
-        <div class="kpi-label">累计拦截敏感注入</div>
-        <div class="kpi-value">{{ authStore.overview.blocked_pii_memories }}</div>
+        <div class="kpi-label">厂区共享记忆 / 拦截敏感</div>
+        <div class="kpi-value">
+          {{ authStore.overview.confirmed_memories }}
+          <span class="kpi-sub">/ {{ authStore.overview.blocked_pii_memories }}</span>
+        </div>
       </div>
     </div>
 
@@ -225,22 +234,28 @@ onMounted(() => loadData());
         </div>
       </template>
 
-      <el-table :data="devices" v-loading="loading" size="small" stripe>
-        <el-table-column prop="device_code" label="设备编号" width="120">
+      <el-table
+        :data="devices"
+        v-loading="loading"
+        size="small"
+        stripe
+        :empty-text="loading ? '正在加载厂区设备台账...' : '当前暂无匹配设备'"
+      >
+        <el-table-column prop="device_code" label="设备编号" width="110">
           <template #default="{ row }">
             <span class="mono" style="font-weight: 600">{{ row.device_code }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="device_name" label="设备名称" min-width="160" />
-        <el-table-column prop="device_type" label="设备类型" width="100" />
-        <el-table-column prop="workshop" label="所属车间" width="120" />
-        <el-table-column prop="status" label="运行状态" width="120">
+        <el-table-column prop="device_name" label="设备名称" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="device_type" label="设备类型" width="95" />
+        <el-table-column prop="workshop" label="所属车间" width="110" />
+        <el-table-column prop="status" label="运行状态" width="115">
           <template #default="{ row }">
             <el-tag size="small" :type="statusTagType(row.status)" effect="dark">{{ row.status }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="installed_at" label="投产日期" width="115" />
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column prop="installed_at" label="投产日期" width="108" />
+        <el-table-column label="操作" width="180">
           <template #default="{ row }">
             <el-button size="small" link type="primary" @click="openDeviceMetrics(row as DeviceItem)">
               实时指标
@@ -261,7 +276,12 @@ onMounted(() => loadData());
           <el-tag size="small" effect="plain">共 {{ tickets.length }} 条</el-tag>
         </div>
       </template>
-      <el-table :data="tickets" size="small" empty-text="当前厂区暂无维修工单，可在智能诊断对话台触发 L1 异步派单">
+      <el-table
+        :data="tickets"
+        v-loading="loading"
+        size="small"
+        :empty-text="loading ? '正在加载维修工单...' : '当前厂区暂无维修工单，可在智能诊断对话台触发 L1 异步派单'"
+      >
         <el-table-column prop="ticket_no" label="工单号" width="185">
           <template #default="{ row }"><span class="mono">{{ row.ticket_no }}</span></template>
         </el-table-column>
@@ -284,9 +304,26 @@ onMounted(() => loadData());
       :title="activeDevice ? `${activeDevice.device_code} · ${activeDevice.device_name} 传感器遥测` : '设备指标'"
       size="620px"
     >
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px">
-        <el-switch v-model="alarmOnly" active-text="仅看 WARN / CRITICAL 告警" @change="fetchMetrics" />
-        <el-button size="small" @click="fetchMetrics">刷新</el-button>
+      <div class="drawer-toolbar">
+        <div class="freshness-row">
+          <el-tag
+            v-if="metricsAgeMinutes !== null"
+            size="small"
+            :type="metricsIsStale ? 'warning' : 'success'"
+            effect="dark"
+          >
+            {{
+              metricsIsStale
+                ? `数据已过期（距今约 ${Math.round(metricsAgeMinutes / 60)} 小时）`
+                : `数据新鲜（最新采集距今 ${metricsAgeMinutes} 分钟）`
+            }}
+          </el-tag>
+          <span v-if="metricsLatestAt" class="mono freshness-time">最新采集：{{ metricsLatestAt }}</span>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center">
+          <el-switch v-model="alarmOnly" active-text="仅看 WARN / CRITICAL 告警" @change="fetchMetrics" />
+          <el-button size="small" @click="fetchMetrics">刷新</el-button>
+        </div>
       </div>
 
       <!-- 零依赖轻量 SVG 遥测趋势卡片 -->
@@ -395,6 +432,31 @@ onMounted(() => loadData());
   font-size: 26px;
   font-weight: 700;
   color: var(--mg-heading);
+}
+
+.kpi-sub {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--mg-muted);
+}
+
+.drawer-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.freshness-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.freshness-time {
+  font-size: 11.5px;
+  color: var(--mg-muted);
 }
 
 .section-card {

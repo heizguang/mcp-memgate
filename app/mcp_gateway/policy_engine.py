@@ -5,20 +5,31 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
 from app.infra.db import db_transaction, get_session_factory
 from app.infra.logging_conf import get_logger
 from app.infra.redis_client import SlidingWindowRateLimiter, get_redis_client
-from app.infra.security import compute_idempotency_key, sanitize_args_for_audit
+from app.infra.security import (
+    compute_business_idempotency_key,
+    compute_idempotency_key,
+    sanitize_args_for_audit,
+)
+from app.infra.time_utils import now_shanghai_naive, to_iso_shanghai
 from app.mcp_gateway.audit import add_audit_log, write_audit_standalone
 from app.mcp_gateway.context import GatewayContext
-from app.models.orm import ApprovalRequest, Device, McpToolPolicy, ToolExecution
+from app.models.orm import (
+    ApprovalRequest,
+    Device,
+    MaintenanceTicket,
+    McpToolPolicy,
+    ToolExecution,
+)
 from app.models.schemas import AuditDecision, ExecutionStatus, RiskLevel, UserRole
 
 logger = get_logger(__name__)
@@ -35,24 +46,37 @@ class RateLimitExceededError(RuntimeError):
     """触发单用户每分钟滑动窗口限流（429）异常。"""
 
 
+def _truncate_clean(text: str, max_len: int) -> str:
+    """在句界处优雅截断长文本，避免审批摘要出现残句。"""
+    cleaned = " ".join(text.strip().split())
+    if len(cleaned) <= max_len:
+        return cleaned
+    window = cleaned[:max_len]
+    for sep in ("。", "；", "，", ";", ",", " "):
+        pos = window.rfind(sep)
+        if pos >= int(max_len * 0.55):
+            return window[:pos].rstrip("，,；; ") + "…"
+    return window.rstrip() + "…"
+
+
 def build_risk_summary(tool_name: str, args: dict[str, Any]) -> str:
     """为高危工具生成面向车间主管的中文风险摘要。"""
     device_code = str(args.get("device_code") or "未知设备").strip().upper()
     if tool_name == "dispatch_shutdown_notice":
-        reason = str(args.get("reason") or "未填写原因").strip()
+        reason = _truncate_clean(str(args.get("reason") or "未填写原因"), 160)
         hours = args.get("estimated_hours", 2.0)
         return (
             f"申请对设备 {device_code} 下发停机检修通知（预计停机 {hours} 小时，"
-            f"原因：{reason[:180]}），涉及生产中断，需车间主管审批。"
+            f"原因：{reason}），涉及生产中断，需车间主管审批。"
         )
     if tool_name == "request_spare_parts_purchase":
-        part = str(args.get("part_name") or "未指定备件").strip()
+        part = _truncate_clean(str(args.get("part_name") or "未指定备件"), 60)
         qty = args.get("quantity", 1)
         cost = args.get("estimated_cost_cny", 0)
-        reason = str(args.get("urgency_reason") or "未填写说明").strip()
+        reason = _truncate_clean(str(args.get("urgency_reason") or "未填写说明"), 130)
         return (
             f"申请为设备 {device_code} 采购备件「{part}」x{qty}（预估金额 ¥{cost}，"
-            f"依据：{reason[:150]}），涉及大额资金支出，需车间主管审批。"
+            f"依据：{reason}），涉及大额资金支出，需车间主管审批。"
         )
     return f"申请执行高危工业运维工具 {tool_name}（设备：{device_code}），需车间主管审批。"
 
@@ -260,15 +284,44 @@ class PolicyEngine:
         tool_name: str,
         args: dict[str, Any],
     ) -> str:
-        """优先复用调用方透传的幂等键，否则按标准公式计算确定性幂等键。"""
+        """优先复用调用方透传的幂等键；L1 派单采用语义业务幂等键防止大模型换词重复建单。"""
         if ctx.idempotency_key:
             return ctx.idempotency_key[:128]
+        if tool_name == "create_maintenance_ticket":
+            return compute_business_idempotency_key(
+                tenant_id=ctx.tenant_id,
+                tool_name=tool_name,
+                args=args,
+                window_minutes=10,
+            )
         return compute_idempotency_key(
             session_id=ctx.session_id,
             tool_name=tool_name,
             args=args,
             turn_index=ctx.turn_index,
         )
+
+    async def _find_recent_open_ticket(
+        self,
+        tenant_id: str,
+        device_code: str,
+        window_minutes: int = 30,
+    ) -> MaintenanceTicket | None:
+        """检查同厂区同设备近期是否已存在在办工单（OPEN/IN_PROGRESS），防止语义重复建单。"""
+        cutoff = now_shanghai_naive() - timedelta(minutes=window_minutes)
+        factory = get_session_factory()
+        async with factory() as session:
+            return await session.scalar(
+                select(MaintenanceTicket)
+                .where(
+                    MaintenanceTicket.tenant_id == tenant_id,
+                    MaintenanceTicket.device_code == device_code,
+                    MaintenanceTicket.status.in_(["OPEN", "IN_PROGRESS"]),
+                    MaintenanceTicket.created_at >= cutoff,
+                )
+                .order_by(desc(MaintenanceTicket.created_at))
+                .limit(1)
+            )
 
     async def intercept_l1_write(
         self,
@@ -278,13 +331,49 @@ class PolicyEngine:
         args: dict[str, Any],
         start_perf: float,
     ) -> dict[str, Any]:
-        """拦截 L1_WRITE 写操作：校验设备租户归属与幂等键 → 落库 QUEUED → 投递异步队列。"""
+        """拦截 L1_WRITE 写操作：校验设备租户归属、在办工单合并与幂等键 → 落库 QUEUED → 投递异步队列。"""
         if (
             tool_name == "create_maintenance_ticket"
             and not str(args.get("fault_summary") or "").strip()
         ):
             raise PolicyDeniedError("参数错误：创建维修工单必须提供故障现象摘要 fault_summary")
-        await self._assert_device_belongs_to_tenant(ctx, tool_name, args, start_perf)
+        device_code = await self._assert_device_belongs_to_tenant(ctx, tool_name, args, start_perf)
+
+        # 未显式指定外部幂等键时，检查同设备近期是否已有在办工单，彻底杜绝换词重复派单
+        if tool_name == "create_maintenance_ticket" and not ctx.idempotency_key:
+            open_ticket = await self._find_recent_open_ticket(ctx.tenant_id, device_code)
+            if open_ticket is not None:
+                await write_audit_standalone(
+                    trace_id=ctx.trace_id,
+                    tenant_id=ctx.tenant_id,
+                    user_id=ctx.user_id,
+                    action_type="TOOL_CALL",
+                    target=tool_name,
+                    decision=AuditDecision.ALLOW,
+                    detail_json={
+                        "risk_level": policy.risk_level,
+                        "execution_id": open_ticket.execution_id,
+                        "existing_ticket_no": open_ticket.ticket_no,
+                        "device_code": device_code,
+                        "idempotent_replay": True,
+                        "replay_source": "open_ticket_window_guard",
+                    },
+                    latency_ms=int((time.perf_counter() - start_perf) * 1000),
+                )
+                return {
+                    "status": ExecutionStatus.SUCCEEDED.value,
+                    "risk_level": RiskLevel.L1_WRITE.value,
+                    "execution_id": open_ticket.execution_id,
+                    "ticket_no": open_ticket.ticket_no,
+                    "replayed": True,
+                    "result": {
+                        "ticket_no": open_ticket.ticket_no,
+                        "device_code": open_ticket.device_code,
+                        "priority": open_ticket.priority,
+                        "status": open_ticket.status,
+                    },
+                    "message": f"设备 {device_code} 已有在办工单 {open_ticket.ticket_no}（语义幂等防重，未重复建单）",
+                }
 
         idem_key = self._resolve_idempotency_key(ctx, tool_name, args)
         idem_cache_key = f"memgate:idem:{ctx.tenant_id}:{idem_key}"
@@ -452,7 +541,7 @@ class PolicyEngine:
         execution_id = f"exec-{uuid.uuid4().hex[:16]}"
         approval_id = f"appr-{uuid.uuid4().hex[:16]}"
         risk_summary = build_risk_summary(tool_name, safe_args)
-        expires_at = datetime.now() + timedelta(minutes=settings.approval_expire_minutes)
+        expires_at = now_shanghai_naive() + timedelta(minutes=settings.approval_expire_minutes)
         elapsed = int((time.perf_counter() - start_perf) * 1000)
 
         try:
@@ -541,7 +630,7 @@ class PolicyEngine:
                 "approval_id": existing_appr.approval_id,
                 "tool_name": tool_name,
                 "risk_summary": existing_appr.risk_summary,
-                "expires_at": existing_appr.expires_at.isoformat(timespec="seconds"),
+                "expires_at": to_iso_shanghai(existing_appr.expires_at),
                 "replayed": True,
                 "message": "命中幂等防重，返回已生成的人工审批单，等待车间主管审批",
             }
@@ -564,7 +653,7 @@ class PolicyEngine:
             "approval_id": approval_id,
             "tool_name": tool_name,
             "risk_summary": risk_summary,
-            "expires_at": expires_at.isoformat(timespec="seconds"),
+            "expires_at": to_iso_shanghai(expires_at),
             "replayed": False,
             "message": "高危操作已被权限网关阻断，已生成人工审批单，待车间主管批准后方可恢复执行",
         }

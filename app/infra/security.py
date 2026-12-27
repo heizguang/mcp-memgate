@@ -1,4 +1,4 @@
-"""统一安全与认证工具：JWT 签发验签、密码哈希校验、确定性幂等键与审计参数脱敏。"""
+"""统一安全与认证工具：JWT 签发验签与吊销、密码哈希校验、确定性幂等键与审计参数脱敏。"""
 
 from __future__ import annotations
 
@@ -6,13 +6,19 @@ import hashlib
 import hmac
 import json
 import re
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
 
 from app.config import get_settings
+from app.infra.logging_conf import get_logger
+from app.infra.redis_client import get_redis_client
+from app.memory.pii_filter import inspect_pii
 from app.models.schemas import UserRole
+
+logger = get_logger(__name__)
 
 # 审计入参敏感字段关键词（命中则整值脱敏）
 _SENSITIVE_KEY_PATTERNS = (
@@ -25,24 +31,16 @@ _SENSITIVE_KEY_PATTERNS = (
     "authorization",
     "credential",
     "id_card",
+    "bank_card",
     "phone",
     "mobile",
 )
 
-# 审计字符串值内的常见 PII/密钥正则脱敏
-_PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
-_PRIVATE_IP_RE = re.compile(
-    r"(?<![0-9.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
-    r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
-    r"192\.168\.\d{1,3}\.\d{1,3})(?![0-9.])"
-)
-_SECRET_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{12,}|pk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,})(?![A-Za-z0-9_-])"
-)
+_REVOKED_JTI_PREFIX = "memgate:revoked_jti:"
 
 
 class AuthError(ValueError):
-    """JWT 认证或身份解析异常。"""
+    """JWT 认证或身份解析异常（仅对外暴露友好脱敏文案，不透传底层库细节）。"""
 
 
 def hash_password(password: str, salt: str = "memgate-demo-salt") -> str:
@@ -68,12 +66,13 @@ def create_access_token(
     role: UserRole | str,
     expire_minutes: int | None = None,
 ) -> str:
-    """签发包含租户与角色声明的 JWT 访问令牌。"""
+    """签发包含租户、角色与唯一 jti 声明的 JWT 访问令牌（支持登出吊销）。"""
     settings = get_settings()
     role_val = role.value if isinstance(role, UserRole) else UserRole(role).value
     now = datetime.now(UTC)
     ttl = expire_minutes if expire_minutes is not None else settings.jwt_expire_minutes
     payload = {
+        "jti": uuid.uuid4().hex,
         "sub": user_id,
         "tenant_id": tenant_id,
         "username": username,
@@ -85,7 +84,7 @@ def create_access_token(
 
 
 def decode_access_token(token: str) -> dict[str, Any]:
-    """校验 JWT 签名与有效期，提取可信租户与角色声明。"""
+    """校验 JWT 签名与有效期，提取可信租户与角色声明（屏蔽 PyJWT 底层错误细节）。"""
     settings = get_settings()
     try:
         payload = jwt.decode(
@@ -95,21 +94,46 @@ def decode_access_token(token: str) -> dict[str, Any]:
             options={"require": ["sub", "tenant_id", "role", "exp"]},
         )
     except jwt.ExpiredSignatureError as exc:
-        raise AuthError("登录令牌已过期，请重新认证") from exc
+        raise AuthError("登录令牌已过期，请重新登录") from exc
     except jwt.InvalidTokenError as exc:
-        raise AuthError(f"无效的认证令牌：{exc}") from exc
+        raise AuthError("访问凭证无效或签名校验失败，请重新登录") from exc
 
     try:
         role = UserRole(str(payload["role"]))
     except ValueError as exc:
-        raise AuthError(f"令牌包含非法角色：{payload.get('role')}") from exc
+        raise AuthError("访问凭证角色声明无效，请重新登录") from exc
 
     return {
+        "jti": str(payload.get("jti") or ""),
+        "exp": int(payload.get("exp") or 0),
         "user_id": str(payload["sub"]),
         "tenant_id": str(payload["tenant_id"]),
         "username": str(payload.get("username") or payload["sub"]),
         "role": role,
     }
+
+
+async def revoke_token_jti(jti: str, exp_timestamp: int) -> None:
+    """将已登出的 JWT 唯一标识 jti 写入 Redis 吊销黑名单，TTL 与令牌剩余有效期对齐。"""
+    if not jti:
+        return
+    remaining = max(60, int(exp_timestamp - datetime.now(UTC).timestamp()))
+    try:
+        client = get_redis_client()
+        await client.set(f"{_REVOKED_JTI_PREFIX}{jti}", "1", ex=remaining)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("写入 JWT 吊销黑名单失败", extra={"extra_fields": {"error": str(exc)}})
+
+
+async def is_token_revoked(jti: str) -> bool:
+    """检查 JWT jti 是否已被登出吊销。"""
+    if not jti:
+        return False
+    try:
+        client = get_redis_client()
+        return bool(await client.exists(f"{_REVOKED_JTI_PREFIX}{jti}"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def compute_idempotency_key(
@@ -125,16 +149,34 @@ def compute_idempotency_key(
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+_ALARM_CODE_RE = re.compile(r"\bE-[A-Z]{3,5}-\d{2}\b", re.IGNORECASE)
+
+
+def compute_business_idempotency_key(
+    *,
+    tenant_id: str,
+    tool_name: str,
+    args: dict[str, Any],
+    window_minutes: int = 10,
+) -> str:
+    """为 L1 写操作计算语义归一化业务幂等键（不依赖自由文本措辞，防止大模型换词重复建单）。"""
+    device_code = str(args.get("device_code") or "").strip().upper()
+    combined_text = f"{args.get('fault_summary', '')} {args.get('root_cause', '')}"
+    alarm_match = _ALARM_CODE_RE.search(combined_text)
+    fault_anchor = alarm_match.group(0).upper() if alarm_match else "GENERAL"
+    time_bucket = int(datetime.now(UTC).timestamp() // (max(1, window_minutes) * 60))
+    raw = f"biz|{tenant_id}|{tool_name}|{device_code}|{fault_anchor}|{time_bucket}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def _sanitize_value(value: Any) -> Any:
     if isinstance(value, dict):
         return sanitize_args_for_audit(value)
     if isinstance(value, list):
         return [_sanitize_value(v) for v in value]
     if isinstance(value, str):
-        masked = _PHONE_RE.sub(r"\1****\2", value)
-        masked = _PRIVATE_IP_RE.sub("[已脱敏内网IP]", masked)
-        masked = _SECRET_TOKEN_RE.sub("[已脱敏密钥]", masked)
-        return masked
+        pii = inspect_pii(value)
+        return pii.sanitized_text if pii.flagged else value
     return value
 
 

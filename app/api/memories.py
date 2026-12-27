@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import db_session_dep, get_current_user
@@ -37,10 +37,15 @@ async def list_candidates(
     user: UserContext = Depends(get_current_user),
     session: AsyncSession = Depends(db_session_dep),
 ) -> list[MemoryCandidateOut]:
-    """按租户与用户隔离返回候选记忆；车间主管可查看全厂区候选记录。"""
+    """按厂区租户隔离返回候选记忆：主管看全厂区全部记录；工程师/巡检员可见全厂区已确认共享经验 + 本人提交记录。"""
     stmt = select(MemoryCandidate).where(MemoryCandidate.tenant_id == user.tenant_id)
     if user.role != UserRole.ADMIN:
-        stmt = stmt.where(MemoryCandidate.user_id == user.user_id)
+        stmt = stmt.where(
+            or_(
+                MemoryCandidate.user_id == user.user_id,
+                MemoryCandidate.status == MemoryStatus.CONFIRMED.value,
+            )
+        )
     if mem_status is not None:
         stmt = stmt.where(MemoryCandidate.status == mem_status.value)
     if device_code:
@@ -55,7 +60,12 @@ async def stage_memory(
     req: StageMemoryRequest,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, object]:
-    """实时触发四要素抽取 + PII/密钥正则闸门，落库 `memory_candidates` 等待人工确认。"""
+    """实时触发四要素抽取 + PII/密钥正则闸门，落库 `memory_candidates` 等待人工确认（viewer 只读禁止提交）。"""
+    if user.role == UserRole.VIEWER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：只读巡检员（viewer）仅可检索共享经验，不可提交写入记忆",
+        )
     service = MemoryStagingService()
     candidate = await service.stage_from_text(
         tenant_id=user.tenant_id,

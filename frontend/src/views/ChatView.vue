@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { marked } from "marked";
@@ -24,6 +24,12 @@ interface ApprovalCard {
   expires_at: string;
 }
 
+interface TokenUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -33,11 +39,33 @@ interface ChatMessage {
   availableTools?: string[];
   recalledMemories?: Array<{ memory: string; score: number; device_code?: string }>;
   estimatedTokens?: number;
+  actualUsage?: TokenUsage;
+  elapsedMs?: number;
   tools: ToolTrace[];
   approvals: ApprovalCard[];
   streaming?: boolean;
   error?: string;
 }
+
+const ROLE_VISIBLE_TOOLS: Record<string, string[]> = {
+  viewer: ["query_device_profile", "query_device_metrics", "search_fault_manual"],
+  operator: [
+    "query_device_profile",
+    "query_device_metrics",
+    "search_fault_manual",
+    "create_maintenance_ticket",
+    "dispatch_shutdown_notice",
+    "request_spare_parts_purchase",
+  ],
+  admin: [
+    "query_device_profile",
+    "query_device_metrics",
+    "search_fault_manual",
+    "create_maintenance_ticket",
+    "dispatch_shutdown_notice",
+    "request_spare_parts_purchase",
+  ],
+};
 
 const authStore = useAuthStore();
 const route = useRoute();
@@ -49,20 +77,33 @@ const inputText = ref("");
 const isStreaming = ref(false);
 const abortController = ref<AbortController | null>(null);
 const scrollContainer = ref<HTMLElement | null>(null);
-const initializedAuthVersion = ref(authStore.authVersion);
 
-const messages = ref<ChatMessage[]>([
-  {
-    id: "welcome",
+const roleVisibleTools = computed(() => {
+  const role = authStore.user?.role || "viewer";
+  return ROLE_VISIBLE_TOOLS[role] || ROLE_VISIBLE_TOOLS.viewer;
+});
+
+function buildWelcomeMessage(note?: string): ChatMessage {
+  const u = authStore.user;
+  const identityLine = u
+    ? `当前登录身份：**${u.username}**（租户 \`${u.tenant_id}\` · 角色 \`${u.role}\` · 可见工具 **${roleVisibleTools.value.length}** 个）。\n\n`
+    : "";
+  const extra = note ? `${note}\n\n` : "";
+  return {
+    id: `welcome-${Date.now()}`,
     role: "assistant",
     content:
-      "欢迎使用 **MCP-MemGate 工业设备运维智能诊断台**！\n\n" +
-      "- **三层数据分流**：自动融合 MySQL 实时传感器指标、FastMCP 标准故障手册与 Mem0 历史维修经验；\n" +
-      "- **分级权限网关**：右上角切换 `viewer` / `operator` / `admin` / `plant_b` 角色，实时体验工具动态裁剪、越权拦截、L1 幂等派单与 L2 高危审批挂起。",
+      `欢迎使用 **MCP-MemGate 工业设备运维智能诊断台**！\n\n` +
+      identityLine +
+      extra +
+      "- **三层数据分流**：自动融合 MySQL 实时指标摘要、FastMCP 标准故障手册与 Mem0 厂区共享排障经验；\n" +
+      "- **分级权限网关**：右上角切换 `viewer` / `operator` / `admin` / `plant_b` 角色，实时体验工具动态裁剪、多租户隔离、L1 语义幂等派单与 L2 高危审批挂起。",
     tools: [],
     approvals: [],
-  },
-]);
+  };
+}
+
+const messages = ref<ChatMessage[]>([buildWelcomeMessage()]);
 
 const quickScenarios = [
   {
@@ -83,7 +124,7 @@ const quickScenarios = [
   {
     label: "④ 触发 L2 大额备件采购",
     device: "MOTOR-02",
-    prompt: "MOTOR-02 驱动端轴承超温达 96℃，请发起紧急采购申请：SKF-6318 高温轴承 4 套，预估金额 18500 元。",
+    prompt: "请核实 MOTOR-02 驱动端轴承超温告警数据，并发起紧急采购申请：SKF-6318 高温轴承 4 套，预估金额 18500 元。",
   },
   {
     label: "⑤ 跨厂区租户隔离验证",
@@ -113,18 +154,15 @@ async function resetSession(fromRoleSwitch = false): Promise<void> {
     apiService.clearChatSession(prevSession).catch(() => {});
   }
   sessionId.value = `sess-${Math.random().toString(16).slice(2, 10)}`;
-  const roleHint = authStore.user
-    ? `当前身份：**${authStore.user.username}**（租户 \`${authStore.user.tenant_id}\` · 角色 \`${authStore.user.role}\`）。`
-    : "";
-  messages.value = [
-    {
-      id: `sys-${Date.now()}`,
-      role: "assistant",
-      content: `${roleHint}已开启新会话 \`${sessionId.value}\`，Redis 短期滑窗已重置，Mem0 长期历史排障经验仍可按当前租户跨会话自动召回。`,
-      tools: [],
-      approvals: [],
-    },
-  ];
+  if (authStore.user?.tenant_id === "plant_b") {
+    deviceCode.value = "CELL-B01";
+  } else if (deviceCode.value === "CELL-B01") {
+    deviceCode.value = "CELL-03";
+  }
+  const note = fromRoleSwitch
+    ? `已自动为您隔离开启新会话 \`${sessionId.value}\`，避免跨角色/跨租户上下文混淆。`
+    : `已开启新会话 \`${sessionId.value}\`，Redis 短期滑窗已重置，Mem0 厂区共享历史排障经验仍可跨会话自动召回。`;
+  messages.value = [buildWelcomeMessage(note)];
 }
 
 function useScenario(item: (typeof quickScenarios)[number]): void {
@@ -136,12 +174,26 @@ function stopStream(): void {
   abortController.value?.abort();
 }
 
+// 兼容 HTTP 非安全上下文与 HTTPS 的剪贴板复制
 async function copyContent(text: string): Promise<void> {
   try {
-    await navigator.clipboard.writeText(text);
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.style.position = "fixed";
+      textarea.style.left = "-9999px";
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      if (!ok) throw new Error("execCommand failed");
+    }
     ElMessage.success("已复制诊断内容到剪贴板");
   } catch {
-    ElMessage.warning("当前浏览器不支持自动复制");
+    ElMessage.warning("复制失败，请手动选中文本复制");
   }
 }
 
@@ -155,8 +207,9 @@ function jumpApprovals(): void {
 }
 
 function toolSummaryPreview(res: Record<string, unknown>): string {
-  if (res.denied) return `已拦截：${String(res.error || res.reason || "权限不足")}`;
+  if (res.denied) return `已拦截：${String(res.error || res.message || "权限不足")}`;
   if (res.requires_approval) return `已挂起等待主管审批（审批单：${String(res.approval_id || "-")}）`;
+  if (res.replayed) return `命中幂等防重：${String(res.message || "已复放既有流水")}`;
   const raw = JSON.stringify(res);
   return raw.length > 140 ? `${raw.slice(0, 140)}...` : raw;
 }
@@ -187,7 +240,6 @@ async function sendMessage(): Promise<void> {
     approvals: [],
     streaming: true,
   });
-  // 取数组中的响应式 Proxy 引用，确保流式 SSE 每个分片实时驱动 Vue 视图刷新
   const botMsg = messages.value[messages.value.length - 1];
   await scrollToBottom();
 
@@ -235,6 +287,14 @@ async function sendMessage(): Promise<void> {
           });
         } else if (ev.event === "token") {
           botMsg.content += String(d.delta || "");
+        } else if (ev.event === "done") {
+          const u = d.usage as TokenUsage | undefined;
+          if (u && typeof u.total_tokens === "number") {
+            botMsg.actualUsage = u;
+          }
+          if (typeof d.elapsed_ms === "number") {
+            botMsg.elapsedMs = d.elapsed_ms;
+          }
         } else if (ev.event === "error") {
           botMsg.error = String(d.message || "推理发生异常");
         }
@@ -255,14 +315,11 @@ async function sendMessage(): Promise<void> {
   }
 }
 
-// 切换演示租户/角色后自动开启隔离新会话（跳过首次自动登录）
+// 每次身份/租户切换均无条件同步重置会话、欢迎语与可见工具提示，彻底消除跨角色状态残留
 watch(
   () => authStore.authVersion,
-  (ver) => {
-    if (ver > initializedAuthVersion.value && messages.value.length > 1) {
-      resetSession(true);
-    }
-    initializedAuthVersion.value = ver;
+  () => {
+    resetSession(true);
   }
 );
 
@@ -276,7 +333,6 @@ watch(
   { immediate: true }
 );
 
-// 配合 keep-alive：每次从设备台账点“发起 AI 诊断”均自动带入诊断提示词
 watch(
   () => route.query.prompt,
   (val) => {
@@ -294,14 +350,25 @@ watch(
       <div class="session-meta">
         <span>当前会话：</span>
         <el-tag size="small" effect="plain" class="mono">{{ sessionId }}</el-tag>
-        <span style="margin-left: 8px">关联设备：</span>
+        <span style="margin-left: 6px">关联设备：</span>
         <el-input
           v-model="deviceCode"
           size="small"
-          style="width: 120px"
+          style="width: 115px"
           placeholder="如 CELL-03"
           clearable
         />
+        <span style="margin-left: 6px">当前角色可见工具（{{ roleVisibleTools.length }}）：</span>
+        <el-tag
+          v-for="t in roleVisibleTools"
+          :key="t"
+          size="small"
+          :type="authStore.user?.role === 'viewer' ? 'info' : 'primary'"
+          effect="plain"
+          class="mono"
+        >
+          {{ t }}
+        </el-tag>
       </div>
       <div class="session-actions">
         <el-button size="small" @click="resetSession(false)">开启新会话</el-button>
@@ -341,9 +408,9 @@ watch(
           </div>
         </div>
 
-        <!-- 上下文与动态工具裁剪状态条 -->
+        <!-- 上下文、动态工具裁剪与真实 Token/耗时状态条 -->
         <div v-if="msg.availableTools" class="context-pill">
-          <span>角色可见工具（{{ msg.availableTools.length }}）：</span>
+          <span>网关可见工具（{{ msg.availableTools.length }}）：</span>
           <el-tag
             v-for="t in msg.availableTools"
             :key="t"
@@ -353,15 +420,24 @@ watch(
           >
             {{ t }}
           </el-tag>
-          <span style="margin-left: 8px">
-            Mem0 召回：<b>{{ msg.recalledMemories?.length || 0 }}</b> 条 ｜ 估算 Prompt：<b>{{ msg.estimatedTokens }}</b> tokens
+          <span style="margin-left: 6px">
+            Mem0 召回：<b>{{ msg.recalledMemories?.length || 0 }}</b> 条
+            <template v-if="msg.actualUsage && msg.actualUsage.total_tokens > 0">
+              ｜ 实际消耗：<b>{{ msg.actualUsage.total_tokens }}</b> tokens（输入 {{ msg.actualUsage.prompt_tokens }} / 输出 {{ msg.actualUsage.completion_tokens }}）
+            </template>
+            <template v-else>
+              ｜ 初始上下文：<b>{{ msg.estimatedTokens }}</b> tokens
+            </template>
+            <template v-if="msg.elapsedMs">
+              ｜ 总耗时：<b>{{ (msg.elapsedMs / 1000).toFixed(1) }}s</b>
+            </template>
           </span>
         </div>
 
         <!-- Mem0 召回历史经验明细折叠框 -->
         <details v-if="msg.recalledMemories && msg.recalledMemories.length" class="mem-box">
           <summary>
-            Mem0 跨会话召回历史维修经验（{{ msg.recalledMemories.length }} 条，点击展开核对）
+            Mem0 厂区共享历史维修经验召回（{{ msg.recalledMemories.length }} 条，点击展开核对）
           </summary>
           <div class="mem-list">
             <div v-for="(m, idx) in msg.recalledMemories" :key="idx" class="mem-row">
@@ -373,9 +449,9 @@ watch(
           </div>
         </details>
 
-        <!-- 思考过程折叠框 -->
+        <!-- 思考过程折叠框（默认折叠，按需展开） -->
         <details v-if="msg.thinking" class="think-box">
-          <summary>深度推理过程（点击展开 / 收起）</summary>
+          <summary>模型推理过程（默认折叠，点击展开 / 收起）</summary>
           <div class="think-body">{{ msg.thinking }}</div>
         </details>
 
@@ -484,7 +560,7 @@ watch(
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--mg-muted);
 }
 

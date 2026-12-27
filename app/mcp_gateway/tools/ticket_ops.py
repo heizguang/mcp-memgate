@@ -7,12 +7,12 @@ MCP 工具调用入口会被 PolicyMiddleware 统一拦截做权限、限流与�
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
 
 from app.infra.db import db_transaction
+from app.infra.time_utils import now_shanghai
 from app.models.orm import Device, MaintenanceTicket
 
 _VALID_PRIORITIES = {"LOW", "MEDIUM", "HIGH", "URGENT"}
@@ -86,7 +86,7 @@ async def execute_create_maintenance_ticket(
         if device is None:
             raise ValueError(f"租户 {tenant_id} 不存在设备 {device_code}，无法创建维修工单")
 
-        stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
+        stamp = now_shanghai().strftime("%Y%m%d%H%M%S")
         ticket_no = f"WO-{stamp}-{uuid.uuid4().hex[:6].upper()}"
         ticket = MaintenanceTicket(
             ticket_no=ticket_no,

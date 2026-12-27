@@ -37,13 +37,20 @@ class Settings(BaseSettings):
         description="FastMCP Streamable HTTP 地址",
     )
 
+    # 安全与接口暴露开关（生产可通过 .env 严格收紧）
+    cors_allow_origins: str = Field(default="*", description="允许跨域来源，多个用英文逗号分隔")
+    enable_docs: bool = Field(default=True, description="是否开启 Swagger/ReDoc 文档入口")
+    enable_demo_accounts: bool = Field(default=True, description="是否暴露演示账号列表接口")
+    login_rate_limit_per_min: int = Field(default=20, description="登录接口单源每分钟限流次数")
+    chat_rate_limit_per_min: int = Field(default=30, description="对话接口单用户每分钟限流次数")
+
     # JWT 鉴权配置
     jwt_secret_key: str = Field(
         default="replace-with-a-strong-random-secret-key-in-production",
         description="JWT 签名密钥",
     )
     jwt_algorithm: str = Field(default="HS256", description="JWT 签名算法")
-    jwt_expire_minutes: int = Field(default=720, description="JWT 过期时间（分钟）")
+    jwt_expire_minutes: int = Field(default=240, description="JWT 过期时间（分钟）")
 
     # MySQL 8.0 异步连接配置
     mysql_host: str = Field(default="127.0.0.1", description="MySQL 主机地址")
@@ -93,7 +100,7 @@ class Settings(BaseSettings):
     agent_token_budget: int = Field(default=6000, description="单次推理上下文 Token 预算")
     memory_top_k: int = Field(default=5, description="长期记忆召回条数上限")
     memory_score_threshold: float = Field(default=0.7, description="长期记忆相似度阈值")
-    approval_expire_minutes: int = Field(default=10, description="高危审批单默认过期分钟数")
+    approval_expire_minutes: int = Field(default=120, description="高危审批单默认过期分钟数")
 
     @property
     def mysql_async_url(self) -> str:

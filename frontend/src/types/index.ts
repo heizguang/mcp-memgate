@@ -26,10 +26,12 @@ export interface HealthStatus {
 export interface TenantOverview {
   tenant_id: string;
   role: UserRole;
+  scope_note?: string;
   device_total: number;
   device_running?: number;
   device_warning: number;
   device_maintenance: number;
+  device_stopped?: number;
   pending_approvals: number;
   open_tickets: number;
   pending_memories: number;

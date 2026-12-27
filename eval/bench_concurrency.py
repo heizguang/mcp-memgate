@@ -273,6 +273,7 @@ async def _run_worker_restart_recovery_test(batch_size: int = 10) -> dict[str, A
                 trace_id=trace_id,
                 session_id=sess_id,
                 turn_index=i + 1,
+                idempotency_key=f"rec-{sess_id}-{i + 1}",
             )
             args = {
                 "device_code": "PUMP-12",
@@ -306,6 +307,7 @@ async def _run_worker_restart_recovery_test(batch_size: int = 10) -> dict[str, A
                 trace_id=trace_id,
                 session_id=sess_id,
                 turn_index=i + 1,
+                idempotency_key=f"rec-{sess_id}-{i + 1}",
             )
             args = {
                 "device_code": "PUMP-12",

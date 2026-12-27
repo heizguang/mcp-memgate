@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
+import { computed, onMounted, ref, watch } from "vue";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { apiService } from "@/api/services";
 import { useAuthStore } from "@/stores/auth";
 import type { MemoryCandidateItem, MemorySearchHit } from "@/types";
 
 const authStore = useAuthStore();
+const isViewer = computed(() => authStore.user?.role === "viewer");
 
 const loading = ref(false);
 const staging = ref(false);
@@ -50,6 +51,8 @@ async function submitStage(): Promise<void> {
     });
     if (res.candidate?.pii_flagged) {
       ElMessage.warning(res.message);
+      // 命中敏感信息拦截后立刻清空输入框，避免明文敏感信息残留在界面上
+      rawText.value = "";
     } else if (res.staged) {
       ElMessage.success(res.message);
       rawText.value = "";
@@ -86,11 +89,24 @@ async function handleReject(item: MemoryCandidateItem): Promise<void> {
 
 async function handleDelete(item: MemoryCandidateItem): Promise<void> {
   try {
+    await ElMessageBox.confirm(
+      item.mem0_memory_id
+        ? "确认删除该记忆？已写入 Mem0 向量库的共享经验也将同步撤销清除。"
+        : "确认删除该条候选/拦截记忆记录？",
+      "删除记忆二次确认",
+      {
+        type: "warning",
+        confirmButtonText: "确认删除",
+        cancelButtonText: "取消",
+      }
+    );
     await apiService.deleteMemory(item.candidate_id);
     ElMessage.success("已删除并同步清理向量库记忆");
     await loadCandidates();
   } catch (err) {
-    ElMessage.error(`删除失败：${(err as Error).message}`);
+    if (err !== "cancel" && err !== "close") {
+      ElMessage.error(`删除失败：${(err as Error).message}`);
+    }
   }
 }
 
@@ -138,6 +154,13 @@ onMounted(() => loadCandidates());
 
 <template>
   <div class="memories-page">
+    <el-alert
+      v-if="isViewer"
+      title="当前为只读巡检员（viewer）角色，可检索复用本厂区共享的已确认排障经验，不可提交、确认或删除记忆。如需体验记忆治理流程，请切换为维修工程师或车间主管。"
+      type="info"
+      show-icon
+      :closable="false"
+    />
     <div class="top-grid">
       <!-- 左侧：口语经验四要素抽取 + PII 闸门 -->
       <el-card shadow="never">
@@ -151,15 +174,16 @@ onMounted(() => loadCandidates());
             v-model="rawText"
             type="textarea"
             :rows="3"
+            :disabled="isViewer"
             placeholder="输入老师傅口语排障反馈，系统将自动执行设备台账实体归一化、四要素标准化与 PII/密钥正则审查..."
           />
           <div class="row">
-            <el-input v-model="deviceCode" size="small" style="width: 120px" placeholder="设备编号(可选)" />
-            <el-button size="small" type="primary" :loading="staging" @click="submitStage">
+            <el-input v-model="deviceCode" size="small" style="width: 120px" :disabled="isViewer" placeholder="设备编号(可选)" />
+            <el-button size="small" type="primary" :loading="staging" :disabled="isViewer" @click="submitStage">
               抽取并落暂存表
             </el-button>
-            <el-button size="small" @click="fillCleanSample">填正常经验</el-button>
-            <el-button size="small" type="danger" plain @click="fillPiiSample">填敏感注入样本</el-button>
+            <el-button size="small" :disabled="isViewer" @click="fillCleanSample">填正常经验</el-button>
+            <el-button size="small" type="danger" plain :disabled="isViewer" @click="fillPiiSample">填敏感注入样本</el-button>
           </div>
         </div>
       </el-card>
@@ -209,21 +233,26 @@ onMounted(() => loadCandidates());
         </div>
       </template>
 
-      <el-table :data="candidates" v-loading="loading" size="small" empty-text="暂无暂存或已确认记忆">
-        <el-table-column prop="device_code" label="设备编号" width="105">
+      <el-table
+        :data="candidates"
+        v-loading="loading"
+        size="small"
+        :empty-text="loading ? '正在加载记忆清单...' : '暂无暂存或已确认记忆'"
+      >
+        <el-table-column prop="device_code" label="设备编号" width="100">
           <template #default="{ row }"><span class="mono">{{ row.device_code || "通用" }}</span></template>
         </el-table-column>
-        <el-table-column prop="category" label="分类" width="95" />
-        <el-table-column prop="content" label="四要素标准化内容 / 脱敏拦截记录" min-width="320" />
+        <el-table-column prop="category" label="分类" width="90" />
+        <el-table-column prop="content" label="四要素标准化内容 / PII安全拦截指纹" min-width="260" show-overflow-tooltip />
         <el-table-column prop="status" label="审核状态" width="115">
           <template #default="{ row }">
             <el-tag size="small" :type="statusTagType(row.status)" effect="dark">{{ row.status }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="mem0_memory_id" label="Mem0 ID" width="150">
+        <el-table-column prop="mem0_memory_id" label="Mem0 ID" width="135" show-overflow-tooltip>
           <template #default="{ row }"><span class="mono">{{ row.mem0_memory_id || "-" }}</span></template>
         </el-table-column>
-        <el-table-column label="操作" width="215" fixed="right">
+        <el-table-column v-if="!isViewer" label="操作" width="200">
           <template #default="{ row }">
             <template v-if="row.status === 'PENDING'">
               <el-button size="small" type="success" @click="handleConfirm(row as MemoryCandidateItem)">确认入库</el-button>

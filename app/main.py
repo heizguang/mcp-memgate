@@ -40,9 +40,15 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """应用启停生命周期：初始化日志并在关闭时释放异步数据库、Redis、ARQ 与 Mem0 资源。"""
+    """应用启停生命周期：初始化日志、预热数据库与 Redis 连接池并在关闭时安全释放资源。"""
     settings = get_settings()
     setup_logging(settings.log_level)
+    # 启动预热连接池，消除首次登录冷启动慢响应
+    try:
+        await ping_db()
+        await ping_redis()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("启动连接池预热出现非致命异常", extra={"extra_fields": {"error": str(exc)}})
     logger.info(
         "MCP-MemGate 纯 API 后端启动完成",
         extra={"extra_fields": {"env": settings.app_env, "qdrant_mode": settings.qdrant_mode}},
@@ -57,17 +63,25 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         logger.info("MCP-MemGate 连接池与向量库资源已安全关闭")
 
 
+_boot_settings = get_settings()
+_cors_origins = [
+    o.strip() for o in _boot_settings.cors_allow_origins.split(",") if o.strip()
+] or ["*"]
+
 app = FastAPI(
     title="MCP-MemGate 工业设备运维 Agent 平台 API",
     description="面向工业设备故障诊断与维修派单的持久化记忆与权限网关 Agent 平台（前后端分离纯 API 服务）",
     version=__version__,
+    docs_url="/docs" if _boot_settings.enable_docs else None,
+    redoc_url="/redoc" if _boot_settings.enable_docs else None,
+    openapi_url="/openapi.json" if _boot_settings.enable_docs else None,
     lifespan=lifespan,
 )
 
-# 支持前后端分离独立部署与本地 Vite (5173) 跨域访问
+# 支持前后端分离独立部署，CORS 允许源可通过 .env CORS_ALLOW_ORIGINS 收紧白名单
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

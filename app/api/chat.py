@@ -1,4 +1,4 @@
-"""SSE 流式诊断对话接口与异步工具执行状态查询接口。"""
+"""SSE 流式诊断对话接口、短期会话清理与异步工具执行状态查询接口。"""
 
 from __future__ import annotations
 
@@ -18,10 +18,14 @@ from app.api.deps import (
     get_current_principal,
     get_current_user,
 )
-from app.infra.redis_client import SessionLock, ShortTermSessionStore
+from app.config import get_settings
+from app.infra.logging_conf import get_logger
+from app.infra.redis_client import SessionLock, ShortTermSessionStore, SlidingWindowRateLimiter
+from app.infra.time_utils import to_iso_shanghai
 from app.models.orm import ToolExecution
-from app.models.schemas import ChatStreamRequest, UserContext
+from app.models.schemas import ChatStreamRequest, UserContext, UserRole
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["智能诊断对话"])
 
 
@@ -35,8 +39,28 @@ async def chat_stream(
     req: ChatStreamRequest,
     principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> StreamingResponse:
-    """链路 A + B + C 主入口：JWT 鉴权 → Redis 会话分布式锁 → ReAct 流式推理 → 异步经验抽取。"""
+    """链路 A + B + C 主入口：JWT 鉴权 → 对话限流 → Redis 会话分布式锁 → ReAct 流式推理 → 异步经验抽取。"""
     user = principal.user
+    settings = get_settings()
+
+    # 单用户分钟级对话接口限流保护
+    try:
+        allowed, _ = await SlidingWindowRateLimiter().check_and_record(
+            tenant_id=user.tenant_id,
+            user_id=user.user_id,
+            tool_name="chat_stream",
+            limit_per_min=settings.chat_rate_limit_per_min,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"对话请求过于频繁（上限 {settings.chat_rate_limit_per_min} 次/分钟），请稍后再试",
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("对话限流检查降级放行", extra={"extra_fields": {"error": str(exc)}})
+
     lock = SessionLock(f"{user.tenant_id}:{req.session_id}")
     acquired = await lock.acquire()
     if not acquired:
@@ -65,7 +89,6 @@ async def chat_stream(
                     },
                 )
         except asyncio.CancelledError:
-            # 前端主动中止生成时优雅退出并在 finally 释放分布式锁
             return
         finally:
             await lock.release()
@@ -88,7 +111,7 @@ async def get_execution_status(
     user: UserContext = Depends(get_current_user),
     session: AsyncSession = Depends(db_session_dep),
 ) -> dict[str, object]:
-    """按当前厂区租户隔离查询单条工具执行状态（PENDING_APPROVAL / QUEUED / RUNNING / SUCCEEDED 等）。"""
+    """按厂区租户及最小权限隔离查询单条工具执行状态（普通成员仅可查看本人执行流水，主管看全厂区）。"""
     row = await session.scalar(
         select(ToolExecution).where(
             ToolExecution.execution_id == execution_id,
@@ -99,6 +122,11 @@ async def get_execution_status(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"未找到执行流水 {execution_id}（或不属于当前厂区租户）",
+        )
+    if user.role != UserRole.ADMIN and row.user_id != user.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：仅可查看本人发起的工具执行流水或由车间主管查看",
         )
     return {
         "execution_id": row.execution_id,
@@ -112,19 +140,19 @@ async def get_execution_status(
         "result": row.result_json,
         "error_message": row.error_message,
         "retry_count": row.retry_count,
-        "started_at": row.started_at,
-        "finished_at": row.finished_at,
-        "created_at": row.created_at,
+        "started_at": to_iso_shanghai(row.started_at),
+        "finished_at": to_iso_shanghai(row.finished_at),
+        "created_at": to_iso_shanghai(row.created_at),
     }
 
 
-@router.delete("/chat/sessions/{session_id}", summary="清空指定会话的 Redis 短期上下文滑窗")
+@router.delete("/chat/sessions/{session_id}", summary="清空当前用户指定会话的 Redis 短期上下文滑窗")
 async def clear_chat_session(
     session_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, object]:
-    """仅清理当前厂区租户下指定会话的 Redis 短期对话滑窗，不影响 Mem0 长期历史记忆。"""
+    """按 tenant_id + user_id 强归属隔离清理本人短期会话滑窗，绝不影响同厂区其他用户会话。"""
     cleaned_id = session_id.strip()
     if cleaned_id:
-        await ShortTermSessionStore().clear(user.tenant_id, cleaned_id)
+        await ShortTermSessionStore().clear(user.tenant_id, f"{user.user_id}:{cleaned_id}")
     return {"cleared": True, "tenant_id": user.tenant_id, "session_id": cleaned_id}

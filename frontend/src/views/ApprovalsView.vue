@@ -152,22 +152,27 @@ onUnmounted(() => stopExecPoll());
         </div>
       </template>
 
-      <el-table :data="approvals" v-loading="loading" size="small" empty-text="当前暂无高危审批单">
-        <el-table-column prop="approval_id" label="审批单号" width="165">
+      <el-table
+        :data="approvals"
+        v-loading="loading"
+        size="small"
+        :empty-text="loading ? '正在加载高危审批单...' : '当前暂无高危审批单'"
+      >
+        <el-table-column prop="approval_id" label="审批单号" width="150">
           <template #default="{ row }"><span class="mono">{{ row.approval_id }}</span></template>
         </el-table-column>
-        <el-table-column prop="tool_name" label="高危工具" width="195">
+        <el-table-column prop="tool_name" label="高危工具" width="180">
           <template #default="{ row }"><el-tag size="small" effect="plain" class="mono">{{ row.tool_name }}</el-tag></template>
         </el-table-column>
-        <el-table-column prop="risk_summary" label="风险摘要" min-width="260" />
-        <el-table-column prop="requester_id" label="申请人" width="115" />
-        <el-table-column prop="status" label="状态" width="100">
+        <el-table-column prop="risk_summary" label="风险摘要" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="requester_id" label="申请人" width="105" />
+        <el-table-column prop="status" label="状态" width="95">
           <template #default="{ row }">
             <el-tag size="small" :type="statusTagType(row.status)" effect="dark">{{ row.status }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="expires_at" label="过期时间" width="165" />
-        <el-table-column label="操作" width="245" fixed="right">
+        <el-table-column prop="expires_at" label="过期时间" width="175" show-overflow-tooltip />
+        <el-table-column label="操作" width="215">
           <template #default="{ row }">
             <template v-if="row.status === 'PENDING' && authStore.isAdmin">
               <el-button size="small" type="success" @click="handleDecision(row as ApprovalItem, 'approve')">

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +10,7 @@ from app.api.deps import db_session_dep, get_current_user, require_admin
 from app.infra.db import db_transaction
 from app.infra.logging_conf import get_logger
 from app.infra.redis_client import ShortTermSessionStore
+from app.infra.time_utils import now_shanghai_naive
 from app.mcp_gateway.audit import add_audit_log
 from app.models.orm import ApprovalRequest, ToolExecution
 from app.models.schemas import (
@@ -54,11 +53,12 @@ async def decide_approval(
     admin: UserContext = Depends(require_admin),
 ) -> dict[str, object]:
     """在数据库行锁事务内原子校验有效期与状态机，批准后投递 ARQ 异步恢复执行。"""
-    now = datetime.now()
+    now = now_shanghai_naive()
     should_enqueue = False
     execution_id = ""
     tool_name = ""
     session_id = ""
+    requester_id = ""
     original_trace_id = admin.trace_id
 
     async with db_transaction() as session:
@@ -95,6 +95,7 @@ async def decide_approval(
         execution_id = exec_row.execution_id
         tool_name = exec_row.tool_name
         session_id = exec_row.session_id
+        requester_id = appr.requester_id
         original_trace_id = exec_row.trace_id
 
         # 过期校验：若已超审批有效期，原子标 EXPIRED 并拒绝放行
@@ -185,7 +186,7 @@ async def decide_approval(
         )
         await store.append_messages(
             admin.tenant_id,
-            session_id,
+            f"{requester_id}:{session_id}" if requester_id else session_id,
             [{"role": "assistant", "content": notice}],
         )
     except Exception as exc:  # noqa: BLE001

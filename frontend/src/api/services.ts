@@ -47,7 +47,13 @@ export const apiService = {
   async getDeviceMetrics(
     deviceCode: string,
     params?: { alarm_only?: boolean; limit?: number }
-  ): Promise<{ device: DeviceItem; metrics: DeviceMetricItem[] }> {
+  ): Promise<{
+    device: DeviceItem;
+    latest_recorded_at: string | null;
+    data_age_minutes: number | null;
+    is_stale: boolean;
+    metrics: DeviceMetricItem[];
+  }> {
     const { data } = await http.get(`/api/v1/devices/${encodeURIComponent(deviceCode)}/metrics`, {
       params,
     });
@@ -137,6 +143,14 @@ export const apiService = {
     threshold?: number;
   }): Promise<{ count: number; results: MemorySearchHit[] }> {
     const { data } = await http.get("/api/v1/memories/search", { params });
+    return data;
+  },
+
+  async getAuditMeta(): Promise<{
+    action_types: Array<{ value: string; label: string }>;
+    decisions: Array<{ value: string; label: string }>;
+  }> {
+    const { data } = await http.get("/api/v1/audit/meta");
     return data;
   },
 
