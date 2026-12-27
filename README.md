@@ -4,6 +4,7 @@
 
 ## 在线演示访问地址
 
+- **全面验收测试文档**：[docs/全面功能与安全验收测试指南.md](docs/全面功能与安全验收测试指南.md)（37 项端到端手工与安全验收测试用例）
 - **在线 Vue 3 中文控制台（固定公网地址，长期有效）**：http://120.48.136.242:8000
 - **API 交互文档（Swagger）**：http://120.48.136.242:8000/docs
 - **健康检查接口**：http://120.48.136.242:8000/health
@@ -44,6 +45,8 @@
 mcp-memgate/
 ├── CLAUDE.md                        # 项目全异步、安全底线、可观测与 Git 规范
 ├── README.md                        # 架构说明、部署步骤、实测评测与项目复盘
+├── docs/
+│   └── 全面功能与安全验收测试指南.md  # 37 项端到端手工功能、安全防线与 API 验收测试手册
 ├── pyproject.toml                   # Python 项目与 Ruff/Pytest 配置
 ├── requirements.txt                 # pip 依赖清单（Windows / Linux venv 通用）
 ├── .env.example                     # 环境变量配置模板
