@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 
@@ -17,7 +18,7 @@ from app.api.deps import (
     get_current_principal,
     get_current_user,
 )
-from app.infra.redis_client import SessionLock
+from app.infra.redis_client import SessionLock, ShortTermSessionStore
 from app.models.orm import ToolExecution
 from app.models.schemas import ChatStreamRequest, UserContext
 
@@ -63,6 +64,9 @@ async def chat_stream(
                         "data": ev.data,
                     },
                 )
+        except asyncio.CancelledError:
+            # 前端主动中止生成时优雅退出并在 finally 释放分布式锁
+            return
         finally:
             await lock.release()
 
@@ -112,3 +116,15 @@ async def get_execution_status(
         "finished_at": row.finished_at,
         "created_at": row.created_at,
     }
+
+
+@router.delete("/chat/sessions/{session_id}", summary="清空指定会话的 Redis 短期上下文滑窗")
+async def clear_chat_session(
+    session_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, object]:
+    """仅清理当前厂区租户下指定会话的 Redis 短期对话滑窗，不影响 Mem0 长期历史记忆。"""
+    cleaned_id = session_id.strip()
+    if cleaned_id:
+        await ShortTermSessionStore().clear(user.tenant_id, cleaned_id)
+    return {"cleared": True, "tenant_id": user.tenant_id, "session_id": cleaned_id}

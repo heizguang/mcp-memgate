@@ -70,6 +70,10 @@ export const apiService = {
     return data;
   },
 
+  async clearChatSession(sessionId: string): Promise<void> {
+    await http.delete(`/api/v1/chat/sessions/${encodeURIComponent(sessionId)}`);
+  },
+
   async listApprovals(params?: { status?: string; limit?: number }): Promise<ApprovalItem[]> {
     const { data } = await http.get<ApprovalItem[]>("/api/v1/approvals", { params });
     return data;

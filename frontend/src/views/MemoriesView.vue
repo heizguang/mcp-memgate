@@ -226,10 +226,10 @@ onMounted(() => loadCandidates());
         <el-table-column label="操作" width="215" fixed="right">
           <template #default="{ row }">
             <template v-if="row.status === 'PENDING'">
-              <el-button size="small" type="success" @click="handleConfirm(row)">确认入库</el-button>
-              <el-button size="small" type="warning" plain @click="handleReject(row)">拒绝</el-button>
+              <el-button size="small" type="success" @click="handleConfirm(row as MemoryCandidateItem)">确认入库</el-button>
+              <el-button size="small" type="warning" plain @click="handleReject(row as MemoryCandidateItem)">拒绝</el-button>
             </template>
-            <el-button size="small" link type="danger" @click="handleDelete(row)">删除</el-button>
+            <el-button size="small" link type="danger" @click="handleDelete(row as MemoryCandidateItem)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>

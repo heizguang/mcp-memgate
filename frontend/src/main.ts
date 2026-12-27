@@ -1,10 +1,22 @@
 import { createApp } from "vue";
 import { createPinia } from "pinia";
-import ElementPlus from "element-plus";
-import zhCn from "element-plus/es/locale/lang/zh-cn";
-import "element-plus/dist/index.css";
+import { ElLoading } from "element-plus";
+import "element-plus/theme-chalk/base.css";
 import "element-plus/theme-chalk/dark/css-vars.css";
-import * as ElementPlusIconsVue from "@element-plus/icons-vue";
+import "element-plus/theme-chalk/el-message.css";
+import "element-plus/theme-chalk/el-message-box.css";
+import "element-plus/theme-chalk/el-loading.css";
+import {
+  ChatDotRound,
+  Collection,
+  CopyDocument,
+  DocumentChecked,
+  Download,
+  Expand,
+  Monitor,
+  Refresh,
+  Stamp,
+} from "@element-plus/icons-vue";
 
 import App from "./App.vue";
 import router from "./router";
@@ -14,10 +26,23 @@ const app = createApp(App);
 
 app.use(createPinia());
 app.use(router);
-app.use(ElementPlus, { locale: zhCn });
+app.use(ElLoading);
 
-for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
-  app.component(key, component);
+// 仅按需注册控制台实际使用的少量图标，避免打包全量 290+ SVG 图标集
+const USED_ICONS = {
+  ChatDotRound,
+  Collection,
+  CopyDocument,
+  DocumentChecked,
+  Download,
+  Expand,
+  Monitor,
+  Refresh,
+  Stamp,
+};
+
+for (const [name, comp] of Object.entries(USED_ICONS)) {
+  app.component(name, comp);
 }
 
 app.mount("#app");

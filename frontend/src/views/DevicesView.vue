@@ -1,10 +1,30 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { apiService } from "@/api/services";
 import { useAuthStore } from "@/stores/auth";
 import type { DeviceItem, DeviceMetricItem, MaintenanceTicketItem } from "@/types";
+
+interface MetricTrendCard {
+  metricType: string;
+  label: string;
+  unit: string;
+  latest: number;
+  min: number;
+  max: number;
+  alarmCount: number;
+  polyline: string;
+  areaPath: string;
+  points: Array<{ x: number; y: number; alarm: string; value: number }>;
+}
+
+const METRIC_LABELS: Record<string, string> = {
+  TEMPERATURE: "设备温度",
+  VIBRATION: "振动幅值",
+  CURRENT: "运行电流",
+  PRESSURE: "管路压力",
+};
 
 const authStore = useAuthStore();
 const router = useRouter();
@@ -20,6 +40,60 @@ const drawerLoading = ref(false);
 const activeDevice = ref<DeviceItem | null>(null);
 const activeMetrics = ref<DeviceMetricItem[]>([]);
 const alarmOnly = ref(false);
+
+// 零依赖 SVG 工业遥测折线趋势卡片（按指标类型自动分组）
+const metricTrendCards = computed<MetricTrendCard[]>(() => {
+  const groups = new Map<string, DeviceMetricItem[]>();
+  for (const m of activeMetrics.value) {
+    const arr = groups.get(m.metric_type) || [];
+    arr.push(m);
+    groups.set(m.metric_type, arr);
+  }
+  const width = 220;
+  const height = 56;
+  const padX = 8;
+  const padY = 8;
+  const cards: MetricTrendCard[] = [];
+
+  for (const [metricType, rawItems] of groups.entries()) {
+    const chronological = [...rawItems].reverse();
+    const vals = chronological.map((i) => i.metric_value);
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    const span = max - min || 1;
+    const pts = chronological.map((item, idx) => {
+      const x =
+        chronological.length === 1
+          ? width / 2
+          : padX + (idx / (chronological.length - 1)) * (width - padX * 2);
+      const y = height - padY - ((item.metric_value - min) / span) * (height - padY * 2);
+      return {
+        x: Number(x.toFixed(1)),
+        y: Number(y.toFixed(1)),
+        alarm: item.alarm_level,
+        value: item.metric_value,
+      };
+    });
+    const polyline = pts.map((p) => `${p.x},${p.y}`).join(" ");
+    const areaPath =
+      pts.length > 1
+        ? `M ${pts[0].x},${height - 2} L ${pts.map((p) => `${p.x},${p.y}`).join(" L ")} L ${pts[pts.length - 1].x},${height - 2} Z`
+        : "";
+    cards.push({
+      metricType,
+      label: METRIC_LABELS[metricType] || metricType,
+      unit: rawItems[0]?.unit || "",
+      latest: rawItems[0]?.metric_value ?? 0,
+      min,
+      max,
+      alarmCount: rawItems.filter((i) => i.alarm_level !== "NORMAL").length,
+      polyline,
+      areaPath,
+      points: pts,
+    });
+  }
+  return cards;
+});
 
 async function loadData(): Promise<void> {
   if (!authStore.isAuthenticated) return;
@@ -54,7 +128,7 @@ async function fetchMetrics(): Promise<void> {
   try {
     const res = await apiService.getDeviceMetrics(activeDevice.value.device_code, {
       alarm_only: alarmOnly.value,
-      limit: 30,
+      limit: 40,
     });
     activeMetrics.value = res.metrics;
   } catch (err) {
@@ -62,6 +136,11 @@ async function fetchMetrics(): Promise<void> {
   } finally {
     drawerLoading.value = false;
   }
+}
+
+function filterByStatus(targetStatus: string): void {
+  statusFilter.value = targetStatus;
+  loadData();
 }
 
 function diagnoseDevice(device: DeviceItem): void {
@@ -81,35 +160,41 @@ function statusTagType(status: string): "success" | "warning" | "danger" | "info
   return "info";
 }
 
+function pointColor(alarm: string): string {
+  if (alarm === "CRITICAL") return "#ef4444";
+  if (alarm === "WARN") return "#f59e0b";
+  return "#38bdf8";
+}
+
 watch(() => authStore.authVersion, () => loadData());
 onMounted(() => loadData());
 </script>
 
 <template>
   <div class="devices-page">
-    <!-- 顶部 KPI 总览卡片 -->
+    <!-- 顶部 KPI 总览卡片（点击可联动筛选或直达模块） -->
     <div v-if="authStore.overview" class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">本厂区设备总数</div>
+      <div class="kpi-card clickable" @click="filterByStatus('')">
+        <div class="kpi-label">本厂区设备总数（点击看全部）</div>
         <div class="kpi-value">{{ authStore.overview.device_total }}</div>
       </div>
-      <div class="kpi-card warn">
-        <div class="kpi-label">告警中设备 (WARNING)</div>
+      <div class="kpi-card warn clickable" @click="filterByStatus('WARNING')">
+        <div class="kpi-label">告警中设备（点击筛选）</div>
         <div class="kpi-value">{{ authStore.overview.device_warning }}</div>
       </div>
-      <div class="kpi-card danger">
-        <div class="kpi-label">待审批高危单</div>
+      <div class="kpi-card danger clickable" @click="router.push('/approvals')">
+        <div class="kpi-label">待审批高危单（点击处理）</div>
         <div class="kpi-value">{{ authStore.overview.pending_approvals }}</div>
       </div>
       <div class="kpi-card primary">
         <div class="kpi-label">在办维修工单</div>
         <div class="kpi-value">{{ authStore.overview.open_tickets }}</div>
       </div>
-      <div class="kpi-card ok">
+      <div class="kpi-card ok clickable" @click="router.push('/memories')">
         <div class="kpi-label">已确认长期记忆 (Mem0)</div>
         <div class="kpi-value">{{ authStore.overview.confirmed_memories }}</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-card clickable" @click="router.push('/memories')">
         <div class="kpi-label">累计拦截敏感注入</div>
         <div class="kpi-value">{{ authStore.overview.blocked_pii_memories }}</div>
       </div>
@@ -157,10 +242,10 @@ onMounted(() => loadData());
         <el-table-column prop="installed_at" label="投产日期" width="115" />
         <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" link type="primary" @click="openDeviceMetrics(row)">
+            <el-button size="small" link type="primary" @click="openDeviceMetrics(row as DeviceItem)">
               实时指标
             </el-button>
-            <el-button size="small" link type="warning" @click="diagnoseDevice(row)">
+            <el-button size="small" link type="warning" @click="diagnoseDevice(row as DeviceItem)">
               发起 AI 诊断
             </el-button>
           </template>
@@ -193,16 +278,54 @@ onMounted(() => loadData());
       </el-table>
     </el-card>
 
-    <!-- 传感器实时指标与告警抽屉 -->
+    <!-- 传感器实时指标与 SVG 趋势抽屉 -->
     <el-drawer
       v-model="drawerVisible"
-      :title="activeDevice ? `${activeDevice.device_code} · ${activeDevice.device_name} 传感器指标` : '设备指标'"
-      size="560px"
+      :title="activeDevice ? `${activeDevice.device_code} · ${activeDevice.device_name} 传感器遥测` : '设备指标'"
+      size="620px"
     >
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px">
         <el-switch v-model="alarmOnly" active-text="仅看 WARN / CRITICAL 告警" @change="fetchMetrics" />
         <el-button size="small" @click="fetchMetrics">刷新</el-button>
       </div>
+
+      <!-- 零依赖轻量 SVG 遥测趋势卡片 -->
+      <div v-if="metricTrendCards.length" class="trend-grid">
+        <div v-for="card in metricTrendCards" :key="card.metricType" class="trend-card">
+          <div class="trend-head">
+            <span class="trend-title">{{ card.label }}</span>
+            <el-tag v-if="card.alarmCount > 0" size="small" type="danger" effect="dark">
+              告警 {{ card.alarmCount }}
+            </el-tag>
+            <el-tag v-else size="small" type="success" effect="plain">正常</el-tag>
+          </div>
+          <div class="trend-val mono">{{ card.latest }} <span>{{ card.unit }}</span></div>
+          <svg viewBox="0 0 220 56" class="trend-svg">
+            <path v-if="card.areaPath" :d="card.areaPath" fill="rgba(56, 189, 248, 0.14)" />
+            <polyline
+              v-if="card.points.length > 1"
+              :points="card.polyline"
+              fill="none"
+              stroke="#38bdf8"
+              stroke-width="2"
+              stroke-linejoin="round"
+            />
+            <circle
+              v-for="(pt, idx) in card.points"
+              :key="idx"
+              :cx="pt.x"
+              :cy="pt.y"
+              :r="pt.alarm !== 'NORMAL' ? 3.5 : 2.3"
+              :fill="pointColor(pt.alarm)"
+            />
+          </svg>
+          <div class="trend-foot mono">
+            <span>最小 {{ card.min }}</span>
+            <span>最大 {{ card.max }}</span>
+          </div>
+        </div>
+      </div>
+
       <el-table :data="activeMetrics" v-loading="drawerLoading" size="small" stripe>
         <el-table-column prop="metric_type" label="指标类型" width="115" />
         <el-table-column label="实测值" width="105">
@@ -244,6 +367,16 @@ onMounted(() => loadData());
   border: 1px solid var(--mg-border);
   border-radius: 10px;
   padding: 14px 16px;
+  transition: transform 0.15s, border-color 0.15s;
+}
+
+.kpi-card.clickable {
+  cursor: pointer;
+}
+
+.kpi-card.clickable:hover {
+  transform: translateY(-2px);
+  border-color: rgba(56, 189, 248, 0.55);
 }
 
 .kpi-card.warn { border-left: 3px solid #f59e0b; }
@@ -281,5 +414,59 @@ onMounted(() => loadData());
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
+}
+
+.trend-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.trend-card {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--mg-panel);
+  border: 1px solid var(--mg-border);
+}
+
+.trend-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.trend-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.trend-val {
+  font-size: 18px;
+  font-weight: 700;
+  color: #7dd3fc;
+  margin-bottom: 4px;
+}
+
+.trend-val span {
+  font-size: 11.5px;
+  color: var(--mg-muted);
+  font-weight: 400;
+}
+
+.trend-svg {
+  width: 100%;
+  height: 56px;
+  display: block;
+}
+
+.trend-foot {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--mg-muted);
+  margin-top: 2px;
 }
 </style>

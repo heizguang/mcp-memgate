@@ -19,6 +19,7 @@ export interface HealthStatus {
     mysql: string;
     redis: string;
   };
+  mcp_gateway?: string;
   errors: Record<string, string>;
 }
 
@@ -26,6 +27,7 @@ export interface TenantOverview {
   tenant_id: string;
   role: UserRole;
   device_total: number;
+  device_running?: number;
   device_warning: number;
   device_maintenance: number;
   pending_approvals: number;

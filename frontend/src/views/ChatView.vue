@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from "vue";
+import { nextTick, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
+import { apiService } from "@/api/services";
 import { streamChat } from "@/api/sse";
 import { useAuthStore } from "@/stores/auth";
+
+defineOptions({ name: "ChatView" });
 
 interface ToolTrace {
   tool_name: string;
@@ -28,7 +31,7 @@ interface ChatMessage {
   traceId?: string;
   thinking?: string;
   availableTools?: string[];
-  recalledMemories?: Array<{ memory: string; score: number }>;
+  recalledMemories?: Array<{ memory: string; score: number; device_code?: string }>;
   estimatedTokens?: number;
   tools: ToolTrace[];
   approvals: ApprovalCard[];
@@ -46,6 +49,7 @@ const inputText = ref("");
 const isStreaming = ref(false);
 const abortController = ref<AbortController | null>(null);
 const scrollContainer = ref<HTMLElement | null>(null);
+const initializedAuthVersion = ref(authStore.authVersion);
 
 const messages = ref<ChatMessage[]>([
   {
@@ -100,16 +104,23 @@ async function scrollToBottom(): Promise<void> {
   }
 }
 
-function resetSession(): void {
+async function resetSession(fromRoleSwitch = false): Promise<void> {
   if (isStreaming.value) {
     abortController.value?.abort();
   }
+  const prevSession = sessionId.value;
+  if (!fromRoleSwitch && authStore.isAuthenticated) {
+    apiService.clearChatSession(prevSession).catch(() => {});
+  }
   sessionId.value = `sess-${Math.random().toString(16).slice(2, 10)}`;
+  const roleHint = authStore.user
+    ? `当前身份：**${authStore.user.username}**（租户 \`${authStore.user.tenant_id}\` · 角色 \`${authStore.user.role}\`）。`
+    : "";
   messages.value = [
     {
       id: `sys-${Date.now()}`,
       role: "assistant",
-      content: `已开启新会话 \`${sessionId.value}\`，Redis 短期滑窗已重置，Mem0 长期历史排障经验仍可跨会话自动召回。`,
+      content: `${roleHint}已开启新会话 \`${sessionId.value}\`，Redis 短期滑窗已重置，Mem0 长期历史排障经验仍可按当前租户跨会话自动召回。`,
       tools: [],
       approvals: [],
     },
@@ -125,6 +136,15 @@ function stopStream(): void {
   abortController.value?.abort();
 }
 
+async function copyContent(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    ElMessage.success("已复制诊断内容到剪贴板");
+  } catch {
+    ElMessage.warning("当前浏览器不支持自动复制");
+  }
+}
+
 function jumpAudit(traceId?: string): void {
   if (!traceId) return;
   router.push({ path: "/audit", query: { trace_id: traceId } });
@@ -132,6 +152,13 @@ function jumpAudit(traceId?: string): void {
 
 function jumpApprovals(): void {
   router.push("/approvals");
+}
+
+function toolSummaryPreview(res: Record<string, unknown>): string {
+  if (res.denied) return `已拦截：${String(res.error || res.reason || "权限不足")}`;
+  if (res.requires_approval) return `已挂起等待主管审批（审批单：${String(res.approval_id || "-")}）`;
+  const raw = JSON.stringify(res);
+  return raw.length > 140 ? `${raw.slice(0, 140)}...` : raw;
 }
 
 async function sendMessage(): Promise<void> {
@@ -180,7 +207,8 @@ async function sendMessage(): Promise<void> {
         if (ev.event === "context") {
           botMsg.availableTools = (d.available_tools as string[]) || [];
           botMsg.recalledMemories =
-            (d.recalled_memories as Array<{ memory: string; score: number }>) || [];
+            (d.recalled_memories as Array<{ memory: string; score: number; device_code?: string }>) ||
+            [];
           botMsg.estimatedTokens = Number(d.estimated_prompt_tokens || 0);
         } else if (ev.event === "thinking") {
           botMsg.thinking = (botMsg.thinking || "") + String(d.delta || "");
@@ -227,6 +255,17 @@ async function sendMessage(): Promise<void> {
   }
 }
 
+// 切换演示租户/角色后自动开启隔离新会话（跳过首次自动登录）
+watch(
+  () => authStore.authVersion,
+  (ver) => {
+    if (ver > initializedAuthVersion.value && messages.value.length > 1) {
+      resetSession(true);
+    }
+    initializedAuthVersion.value = ver;
+  }
+);
+
 watch(
   () => route.query.device,
   (val) => {
@@ -237,11 +276,16 @@ watch(
   { immediate: true }
 );
 
-onMounted(() => {
-  if (typeof route.query.prompt === "string" && route.query.prompt.trim()) {
-    inputText.value = route.query.prompt.trim();
-  }
-});
+// 配合 keep-alive：每次从设备台账点“发起 AI 诊断”均自动带入诊断提示词
+watch(
+  () => route.query.prompt,
+  (val) => {
+    if (typeof val === "string" && val.trim()) {
+      inputText.value = val.trim();
+    }
+  },
+  { immediate: true }
+);
 </script>
 
 <template>
@@ -260,7 +304,7 @@ onMounted(() => {
         />
       </div>
       <div class="session-actions">
-        <el-button size="small" @click="resetSession">开启新会话</el-button>
+        <el-button size="small" @click="resetSession(false)">开启新会话</el-button>
       </div>
     </div>
 
@@ -273,16 +317,28 @@ onMounted(() => {
       >
         <div class="bubble-top">
           <span class="speaker">{{ msg.role === "user" ? "现场运维提问" : "MCP-MemGate 智能体" }}</span>
-          <el-link
-            v-if="msg.traceId"
-            type="primary"
-            :underline="false"
-            class="mono"
-            style="font-size: 11.5px"
-            @click="jumpAudit(msg.traceId)"
-          >
-            审计回放：{{ msg.traceId }}
-          </el-link>
+          <div class="bubble-tools">
+            <el-button
+              v-if="msg.role === 'assistant' && msg.content && !msg.streaming"
+              size="small"
+              link
+              type="info"
+              @click="copyContent(msg.content)"
+            >
+              <el-icon style="margin-right: 3px"><CopyDocument /></el-icon>
+              复制
+            </el-button>
+            <el-link
+              v-if="msg.traceId"
+              type="primary"
+              :underline="false"
+              class="mono"
+              style="font-size: 11.5px"
+              @click="jumpAudit(msg.traceId)"
+            >
+              审计回放：{{ msg.traceId }}
+            </el-link>
+          </div>
         </div>
 
         <!-- 上下文与动态工具裁剪状态条 -->
@@ -302,13 +358,28 @@ onMounted(() => {
           </span>
         </div>
 
+        <!-- Mem0 召回历史经验明细折叠框 -->
+        <details v-if="msg.recalledMemories && msg.recalledMemories.length" class="mem-box">
+          <summary>
+            Mem0 跨会话召回历史维修经验（{{ msg.recalledMemories.length }} 条，点击展开核对）
+          </summary>
+          <div class="mem-list">
+            <div v-for="(m, idx) in msg.recalledMemories" :key="idx" class="mem-row">
+              <el-tag size="small" type="success" effect="dark">
+                {{ typeof m.score === "number" ? m.score.toFixed(2) : m.score }}
+              </el-tag>
+              <span>{{ m.memory }}</span>
+            </div>
+          </div>
+        </details>
+
         <!-- 思考过程折叠框 -->
         <details v-if="msg.thinking" class="think-box">
           <summary>深度推理过程（点击展开 / 收起）</summary>
           <div class="think-body">{{ msg.thinking }}</div>
         </details>
 
-        <!-- 工具调用轨迹 -->
+        <!-- 工具调用轨迹（支持展开完整格式化 JSON 回执） -->
         <div v-if="msg.tools.length" class="tools-stack">
           <div v-for="(tool, idx) in msg.tools" :key="idx" class="tool-item">
             <div class="tool-head">
@@ -321,16 +392,17 @@ onMounted(() => {
               </el-tag>
               <span class="mono tool-args">{{ JSON.stringify(tool.arguments) }}</span>
             </div>
-            <div v-if="tool.result" class="mono tool-res">
-              {{ JSON.stringify(tool.result).slice(0, 320) }}
-            </div>
+            <details v-if="tool.result" class="tool-res-details">
+              <summary class="mono tool-res-summary">{{ toolSummaryPreview(tool.result) }}</summary>
+              <pre class="mono tool-res-json">{{ JSON.stringify(tool.result, null, 2) }}</pre>
+            </details>
           </div>
         </div>
 
         <!-- L2 高危审批挂起卡片 -->
         <div v-for="appr in msg.approvals" :key="appr.approval_id" class="approval-banner">
           <div class="approval-title">
-            ⚠️ 高危生产操作已被权限网关拦截，等待车间主管审批
+            高危生产操作已被权限网关拦截，等待车间主管审批
           </div>
           <div class="approval-desc">{{ appr.risk_summary }}</div>
           <div class="approval-foot">
@@ -345,9 +417,11 @@ onMounted(() => {
         <div
           v-if="msg.content"
           class="md-body"
+          :class="{ 'is-streaming': msg.streaming }"
           v-html="renderMarkdown(msg.content)"
         />
         <div v-else-if="msg.streaming" class="streaming-hint">
+          <span class="pulse-dot" />
           正在联动实时指标、标准手册与 Mem0 历史经验分析中...
         </div>
         <el-alert
@@ -416,6 +490,7 @@ onMounted(() => {
 .session-meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -450,7 +525,14 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   margin-bottom: 6px;
+}
+
+.bubble-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .speaker {
@@ -471,6 +553,37 @@ onMounted(() => {
   border: 1px solid var(--mg-border);
   font-size: 12px;
   color: var(--mg-muted);
+}
+
+.mem-box {
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(34, 197, 94, 0.08);
+  border: 1px solid rgba(34, 197, 94, 0.3);
+  font-size: 12px;
+  color: #bbf7d0;
+}
+
+.mem-box summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 600;
+}
+
+.mem-list {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mem-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: #e2e8f0;
+  line-height: 1.45;
 }
 
 .think-box {
@@ -521,11 +634,27 @@ onMounted(() => {
   word-break: break-all;
 }
 
-.tool-res {
+.tool-res-details {
   margin-top: 5px;
+}
+
+.tool-res-summary {
+  cursor: pointer;
   font-size: 11.5px;
   color: var(--mg-muted);
   word-break: break-all;
+}
+
+.tool-res-json {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #070d19;
+  border: 1px solid var(--mg-border);
+  font-size: 11.5px;
+  max-height: 220px;
+  overflow: auto;
+  color: #cbd5e1;
 }
 
 .approval-banner {
@@ -559,8 +688,36 @@ onMounted(() => {
 }
 
 .streaming-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 13px;
   color: var(--mg-muted);
+}
+
+.pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #38bdf8;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.md-body.is-streaming::after {
+  content: "▍";
+  color: #38bdf8;
+  margin-left: 2px;
+  animation: pulse 0.9s steps(2, start) infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
 }
 
 .quick-bar {

@@ -25,6 +25,11 @@ http.interceptors.request.use((config) => {
 http.interceptors.response.use(
   (response) => response,
   (error) => {
+    const status = error?.response?.status;
+    // 登录态失效时通知应用清理过期凭证并尝试静默恢复
+    if (status === 401 && !String(error?.config?.url || "").includes("/api/v1/auth/login")) {
+      window.dispatchEvent(new CustomEvent("memgate:unauthorized"));
+    }
     const detail =
       error?.response?.data?.detail ||
       error?.response?.data?.message ||

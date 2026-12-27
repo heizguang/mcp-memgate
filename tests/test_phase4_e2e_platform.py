@@ -286,11 +286,13 @@ async def test_auth_login_me_and_console_page() -> None:
             assert me.json()["tenant_id"] == "plant_a"
             assert me.json()["role"] == "operator"
 
-            # 验证新增前后端分离看板接口（严格租户隔离）
+            # 验证新增前后端分离看板接口（严格租户隔离 + 条件聚合字段 + 耗时响应头）
             overview = await client.get("/api/v1/overview", headers=auth)
             assert overview.status_code == 200
+            assert "X-Response-Time-Ms" in overview.headers
             assert overview.json()["tenant_id"] == "plant_a"
             assert overview.json()["device_total"] >= 14
+            assert overview.json()["device_running"] >= 1
 
             devices = await client.get("/api/v1/devices", headers=auth)
             assert devices.status_code == 200
@@ -308,6 +310,11 @@ async def test_auth_login_me_and_console_page() -> None:
 
             tickets = await client.get("/api/v1/tickets", headers=auth)
             assert tickets.status_code == 200
+
+            # 验证会话短期滑窗清理接口
+            cleared = await client.delete("/api/v1/chat/sessions/sess-clear-check", headers=auth)
+            assert cleared.status_code == 200
+            assert cleared.json()["cleared"] is True
             assert isinstance(tickets.json(), list)
     finally:
         await close_redis()

@@ -1,18 +1,30 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { apiService } from "@/api/services";
 import { useAuthStore } from "@/stores/auth";
 import type { ApprovalItem, ExecutionDetail } from "@/types";
 
 const authStore = useAuthStore();
+const router = useRouter();
 
 const loading = ref(false);
 const statusFilter = ref("");
 const approvals = ref<ApprovalItem[]>([]);
 
 const execDialogVisible = ref(false);
+const execPolling = ref(false);
 const execDetail = ref<ExecutionDetail | null>(null);
+let execPollTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopExecPoll(): void {
+  if (execPollTimer) {
+    clearInterval(execPollTimer);
+    execPollTimer = null;
+  }
+  execPolling.value = false;
+}
 
 async function loadApprovals(): Promise<void> {
   if (!authStore.isAuthenticated) return;
@@ -50,6 +62,10 @@ async function handleDecision(item: ApprovalItem, decision: "approve" | "reject"
     const res = await apiService.decideApproval(item.approval_id, decision, note);
     ElMessage.success(String(res.message || "审批操作已完成"));
     await loadApprovals();
+    // 批准后自动打开执行回执弹窗并轮询 ARQ 异步执行终态
+    if (decision === "approve") {
+      await inspectExecution(item.execution_id, true);
+    }
   } catch (err) {
     if (err !== "cancel" && err !== "close") {
       ElMessage.error(`审批失败：${(err as Error).message}`);
@@ -57,13 +73,41 @@ async function handleDecision(item: ApprovalItem, decision: "approve" | "reject"
   }
 }
 
-async function inspectExecution(executionId: string): Promise<void> {
+async function inspectExecution(executionId: string, autoPoll = false): Promise<void> {
+  stopExecPoll();
   try {
     execDetail.value = await apiService.getExecution(executionId);
     execDialogVisible.value = true;
+    const isPending =
+      execDetail.value.status === "QUEUED" || execDetail.value.status === "RUNNING";
+    if (autoPoll || isPending) {
+      execPolling.value = true;
+      let attempts = 0;
+      execPollTimer = setInterval(async () => {
+        attempts += 1;
+        try {
+          const latest = await apiService.getExecution(executionId);
+          execDetail.value = latest;
+          if (
+            !["QUEUED", "RUNNING", "PENDING_APPROVAL"].includes(latest.status) ||
+            attempts >= 15
+          ) {
+            stopExecPoll();
+            await loadApprovals();
+          }
+        } catch {
+          stopExecPoll();
+        }
+      }, 1500);
+    }
   } catch (err) {
     ElMessage.error(`查询执行流水失败：${(err as Error).message}`);
   }
+}
+
+function jumpAudit(traceId: string): void {
+  execDialogVisible.value = false;
+  router.push({ path: "/audit", query: { trace_id: traceId } });
 }
 
 function statusTagType(status: string): "success" | "warning" | "danger" | "info" {
@@ -73,8 +117,12 @@ function statusTagType(status: string): "success" | "warning" | "danger" | "info
   return "info";
 }
 
+watch(execDialogVisible, (visible) => {
+  if (!visible) stopExecPoll();
+});
 watch(() => authStore.authVersion, () => loadApprovals());
 onMounted(() => loadApprovals());
+onUnmounted(() => stopExecPoll());
 </script>
 
 <template>
@@ -122,10 +170,10 @@ onMounted(() => loadApprovals());
         <el-table-column label="操作" width="245" fixed="right">
           <template #default="{ row }">
             <template v-if="row.status === 'PENDING' && authStore.isAdmin">
-              <el-button size="small" type="success" @click="handleDecision(row, 'approve')">
+              <el-button size="small" type="success" @click="handleDecision(row as ApprovalItem, 'approve')">
                 批准执行
               </el-button>
-              <el-button size="small" type="danger" plain @click="handleDecision(row, 'reject')">
+              <el-button size="small" type="danger" plain @click="handleDecision(row as ApprovalItem, 'reject')">
                 拒绝
               </el-button>
             </template>
@@ -137,16 +185,27 @@ onMounted(() => loadApprovals());
       </el-table>
     </el-card>
 
-    <!-- 异步执行流水回执弹窗 -->
-    <el-dialog v-model="execDialogVisible" title="工具执行状态机与异步回执" width="600px">
+    <!-- 异步执行流水回执弹窗（自动轮询至终态） -->
+    <el-dialog v-model="execDialogVisible" title="工具执行状态机与 ARQ 异步回执" width="620px">
       <div v-if="execDetail" class="exec-box">
+        <el-alert
+          v-if="execPolling"
+          title="ARQ Worker 正在异步执行中，回执状态将自动刷新直至终态..."
+          type="info"
+          show-icon
+          :closable="false"
+        />
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="流水号"><span class="mono">{{ execDetail.execution_id }}</span></el-descriptions-item>
           <el-descriptions-item label="状态">
             <el-tag size="small" :type="statusTagType(execDetail.status)" effect="dark">{{ execDetail.status }}</el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="工具名"><span class="mono">{{ execDetail.tool_name }}</span></el-descriptions-item>
-          <el-descriptions-item label="追踪 ID"><span class="mono">{{ execDetail.trace_id }}</span></el-descriptions-item>
+          <el-descriptions-item label="追踪 ID">
+            <el-link type="primary" :underline="false" class="mono" @click="jumpAudit(execDetail.trace_id)">
+              {{ execDetail.trace_id }}
+            </el-link>
+          </el-descriptions-item>
         </el-descriptions>
         <div class="json-title">脱敏入参：</div>
         <pre class="json-pre">{{ JSON.stringify(execDetail.args, null, 2) }}</pre>

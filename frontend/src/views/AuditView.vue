@@ -6,6 +6,16 @@ import { apiService } from "@/api/services";
 import { useAuthStore } from "@/stores/auth";
 import type { AuditLogItem } from "@/types";
 
+const ACTION_PRESETS = [
+  "TOOL_CALL",
+  "POLICY_DENY",
+  "APPROVAL_REQUEST",
+  "APPROVAL_DECISION",
+  "MEMORY_PII_BLOCK",
+  "MEMORY_CONFIRM",
+  "RATE_LIMIT_DENY",
+];
+
 const authStore = useAuthStore();
 const route = useRoute();
 
@@ -14,6 +24,9 @@ const traceId = ref("");
 const decisionFilter = ref("");
 const actionFilter = ref("");
 const logs = ref<AuditLogItem[]>([]);
+
+const detailVisible = ref(false);
+const activeLog = ref<AuditLogItem | null>(null);
 
 async function loadAudit(): Promise<void> {
   if (!authStore.isAuthenticated) return;
@@ -30,6 +43,44 @@ async function loadAudit(): Promise<void> {
   } finally {
     loading.value = false;
   }
+}
+
+function resetFilters(): void {
+  traceId.value = "";
+  decisionFilter.value = "";
+  actionFilter.value = "";
+  loadAudit();
+}
+
+function inspectDetail(row: AuditLogItem): void {
+  activeLog.value = row;
+  detailVisible.value = true;
+}
+
+function exportAuditJson(): void {
+  if (!logs.value.length) {
+    ElMessage.warning("当前无可导出的审计记录");
+    return;
+  }
+  const payload = {
+    exported_at: new Date().toISOString(),
+    tenant_id: authStore.user?.tenant_id || "",
+    filters: {
+      trace_id: traceId.value || null,
+      decision: decisionFilter.value || null,
+      action_type: actionFilter.value || null,
+    },
+    count: logs.value.length,
+    records: logs.value,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `mcp-memgate-audit-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  ElMessage.success(`已导出 ${logs.value.length} 条审计记录`);
 }
 
 function decisionTagType(decision: string): "success" | "warning" | "danger" {
@@ -62,25 +113,34 @@ onMounted(() => loadAudit());
           <el-input
             v-model="traceId"
             size="small"
-            style="width: 220px"
+            style="width: 210px"
             placeholder="输入 trace_id 精确回放"
             clearable
             @keyup.enter="loadAudit"
           />
-          <el-select v-model="decisionFilter" size="small" placeholder="全部决策" clearable style="width: 155px" @change="loadAudit">
+          <el-select v-model="decisionFilter" size="small" placeholder="全部决策" clearable style="width: 150px" @change="loadAudit">
             <el-option label="ALLOW (放行)" value="ALLOW" />
             <el-option label="REQUIRE_APPROVAL (待批)" value="REQUIRE_APPROVAL" />
             <el-option label="DENY (拦截拒绝)" value="DENY" />
           </el-select>
-          <el-input
+          <el-select
             v-model="actionFilter"
             size="small"
-            style="width: 155px"
-            placeholder="动作类型如 TOOL_CALL"
+            placeholder="动作类型筛选"
             clearable
-            @keyup.enter="loadAudit"
-          />
-          <el-button size="small" type="primary" :loading="loading" @click="loadAudit">查询回放</el-button>
+            filterable
+            allow-create
+            style="width: 165px"
+            @change="loadAudit"
+          >
+            <el-option v-for="act in ACTION_PRESETS" :key="act" :label="act" :value="act" />
+          </el-select>
+          <el-button size="small" type="primary" :loading="loading" @click="loadAudit">查询</el-button>
+          <el-button size="small" @click="resetFilters">重置</el-button>
+          <el-button size="small" type="success" plain @click="exportAuditJson">
+            <el-icon style="margin-right: 4px"><Download /></el-icon>
+            导出 JSON
+          </el-button>
         </div>
       </div>
     </template>
@@ -98,7 +158,7 @@ onMounted(() => loadAudit());
       <el-table-column prop="action_type" label="动作类型" width="145">
         <template #default="{ row }"><span class="mono">{{ row.action_type }}</span></template>
       </el-table-column>
-      <el-table-column prop="target" label="目标对象" width="190">
+      <el-table-column prop="target" label="目标对象" width="185">
         <template #default="{ row }"><span class="mono">{{ row.target }}</span></template>
       </el-table-column>
       <el-table-column prop="decision" label="策略决策" width="145">
@@ -109,12 +169,36 @@ onMounted(() => loadAudit());
       <el-table-column prop="latency_ms" label="耗时" width="75">
         <template #default="{ row }"><span class="mono">{{ row.latency_ms }}ms</span></template>
       </el-table-column>
-      <el-table-column label="脱敏详情" min-width="240">
+      <el-table-column label="脱敏详情" min-width="210">
         <template #default="{ row }">
-          <span class="mono detail-text">{{ row.detail_json ? JSON.stringify(row.detail_json) : "-" }}</span>
+          <span class="mono detail-text">{{ row.detail_json ? JSON.stringify(row.detail_json).slice(0, 120) : "-" }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="80" fixed="right">
+        <template #default="{ row }">
+          <el-button size="small" link type="primary" @click="inspectDetail(row as AuditLogItem)">详情</el-button>
         </template>
       </el-table-column>
     </el-table>
+
+    <!-- 审计详情格式化 JSON 抽屉 -->
+    <el-drawer v-model="detailVisible" title="不可变安全审计记录详情" size="520px">
+      <div v-if="activeLog" class="detail-drawer">
+        <el-descriptions :column="1" border size="small">
+          <el-descriptions-item label="审计编号">#{{ activeLog.id }}</el-descriptions-item>
+          <el-descriptions-item label="全链路 trace_id"><span class="mono">{{ activeLog.trace_id }}</span></el-descriptions-item>
+          <el-descriptions-item label="租户 / 用户">{{ activeLog.tenant_id }} / {{ activeLog.user_id }}</el-descriptions-item>
+          <el-descriptions-item label="动作类型"><span class="mono">{{ activeLog.action_type }}</span></el-descriptions-item>
+          <el-descriptions-item label="目标对象"><span class="mono">{{ activeLog.target }}</span></el-descriptions-item>
+          <el-descriptions-item label="策略决策">
+            <el-tag size="small" :type="decisionTagType(activeLog.decision)" effect="dark">{{ activeLog.decision }}</el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="耗时 / 时间">{{ activeLog.latency_ms }} ms · {{ activeLog.created_at }}</el-descriptions-item>
+        </el-descriptions>
+        <div class="json-label">脱敏载荷（detail_json）：</div>
+        <pre class="json-pre mono">{{ JSON.stringify(activeLog.detail_json || {}, null, 2) }}</pre>
+      </div>
+    </el-drawer>
   </el-card>
 </template>
 
@@ -139,5 +223,28 @@ onMounted(() => loadAudit());
   font-size: 11.5px;
   color: var(--mg-muted);
   word-break: break-all;
+}
+
+.detail-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.json-label {
+  font-size: 12.5px;
+  color: var(--mg-muted);
+  font-weight: 600;
+}
+
+.json-pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: #070d19;
+  border: 1px solid var(--mg-border);
+  font-size: 12px;
+  overflow: auto;
+  color: #cbd5e1;
 }
 </style>

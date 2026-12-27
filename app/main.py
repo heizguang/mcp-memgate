@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -68,18 +71,21 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Trace-Id"],
+    expose_headers=["X-Trace-Id", "X-Response-Time-Ms"],
 )
 
 
 @app.middleware("http")
 async def trace_context_middleware(request: Request, call_next):
-    """为每个 HTTP 请求注入并透传全链路 trace_id。"""
+    """为每个 HTTP 请求注入并透传全链路 trace_id 与接口响应耗时。"""
     trace_id = request.headers.get("X-Trace-Id") or generate_trace_id()
     tokens = bind_log_context(trace_id=trace_id)
+    started = time.perf_counter()
     try:
         response = await call_next(request)
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
         response.headers["X-Trace-Id"] = trace_id
+        response.headers["X-Response-Time-Ms"] = str(elapsed_ms)
         return response
     finally:
         reset_log_context(tokens)
@@ -106,9 +112,23 @@ async def api_root() -> dict[str, object]:
     }
 
 
+async def _probe_mcp_gateway() -> bool:
+    """轻量级异步 TCP 探活，检查 FastMCP 权限网关监听端口是否就绪。"""
+    parsed = urlparse(get_settings().mcp_server_url)
+    host = parsed.hostname or get_settings().mcp_host
+    port = parsed.port or get_settings().mcp_port
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=0.6)
+        writer.close()
+        await writer.wait_closed()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 @app.get("/health", summary="系统基础健康检查")
 async def health_check() -> dict[str, object]:
-    """检查 FastAPI、MySQL 8.0 与 Redis 实时连通状态。"""
+    """检查 FastAPI、MySQL 8.0、Redis 与 FastMCP 权限网关实时连通状态。"""
     mysql_ok = False
     redis_ok = False
     errors: dict[str, str] = {}
@@ -123,6 +143,7 @@ async def health_check() -> dict[str, object]:
     except Exception as exc:  # noqa: BLE001
         errors["redis"] = str(exc)
 
+    mcp_ok = await _probe_mcp_gateway()
     status = "ok" if (mysql_ok and redis_ok) else "degraded"
     return {
         "status": status,
@@ -131,5 +152,6 @@ async def health_check() -> dict[str, object]:
             "mysql": "up" if mysql_ok else "down",
             "redis": "up" if redis_ok else "down",
         },
+        "mcp_gateway": "up" if mcp_ok else "down",
         "errors": errors,
     }

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
+import zhCn from "element-plus/es/locale/lang/zh-cn";
 import { DEMO_ACCOUNT_PRESETS, useAuthStore } from "@/stores/auth";
 
 const authStore = useAuthStore();
@@ -10,6 +11,9 @@ const router = useRouter();
 
 const selectedPresetKey = ref("plant_a|u_operator_a");
 const switching = ref(false);
+const mobileNavOpen = ref(false);
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let recoveringAuth = false;
 
 const activeMenu = computed(() => route.path);
 
@@ -43,10 +47,28 @@ async function handleSwitchAccount(key: string): Promise<void> {
 }
 
 function go(path: string): void {
+  mobileNavOpen.value = false;
   router.push(path);
 }
 
+async function handleUnauthorized(): Promise<void> {
+  if (recoveringAuth) return;
+  recoveringAuth = true;
+  try {
+    authStore.logout();
+    ElMessage.warning("登录凭证已过期，正在自动恢复演示会话...");
+    await authStore.ensureSession();
+  } finally {
+    recoveringAuth = false;
+  }
+}
+
+async function refreshAll(): Promise<void> {
+  await Promise.all([authStore.refreshHealth(), authStore.refreshOverview()]);
+}
+
 onMounted(async () => {
+  window.addEventListener("memgate:unauthorized", handleUnauthorized);
   await authStore.ensureSession();
   if (authStore.user) {
     const matched = DEMO_ACCOUNT_PRESETS.find(
@@ -54,161 +76,196 @@ onMounted(async () => {
     );
     if (matched) selectedPresetKey.value = matched.key;
   }
+  // 仅在页面可见时静默同步健康状态与侧边栏实时徽标（30s）
+  pollTimer = setInterval(() => {
+    if (document.visibilityState === "visible") {
+      refreshAll();
+    }
+  }, 30000);
+});
+
+onUnmounted(() => {
+  window.removeEventListener("memgate:unauthorized", handleUnauthorized);
+  if (pollTimer) clearInterval(pollTimer);
 });
 </script>
 
 <template>
-  <div class="layout-shell">
-    <!-- 左侧导航栏 -->
-    <aside class="sidebar">
-      <div class="brand-box">
-        <div class="brand-logo">MG</div>
-        <div class="brand-meta">
-          <div class="brand-title">MCP-MemGate</div>
-          <div class="brand-sub">工业运维记忆与权限网关</div>
-        </div>
-      </div>
+  <el-config-provider :locale="zhCn">
+    <div class="layout-shell">
+      <!-- 窄屏遮罩层 -->
+      <div
+        v-if="mobileNavOpen"
+        class="mobile-mask"
+        @click="mobileNavOpen = false"
+      />
 
-      <nav class="nav-list">
-        <button
-          class="nav-item"
-          :class="{ active: activeMenu === '/chat' }"
-          @click="go('/chat')"
-        >
-          <el-icon><ChatDotRound /></el-icon>
-          <span>智能诊断对话台</span>
-        </button>
-
-        <button
-          class="nav-item"
-          :class="{ active: activeMenu === '/devices' }"
-          @click="go('/devices')"
-        >
-          <el-icon><Monitor /></el-icon>
-          <span>设备台账与工单</span>
-          <el-tag
-            v-if="authStore.overview && authStore.overview.device_warning > 0"
-            size="small"
-            type="warning"
-            effect="dark"
-            round
-          >
-            {{ authStore.overview.device_warning }}
-          </el-tag>
-        </button>
-
-        <button
-          class="nav-item"
-          :class="{ active: activeMenu === '/approvals' }"
-          @click="go('/approvals')"
-        >
-          <el-icon><Stamp /></el-icon>
-          <span>高危审批中心</span>
-          <el-tag
-            v-if="authStore.overview && authStore.overview.pending_approvals > 0"
-            size="small"
-            type="danger"
-            effect="dark"
-            round
-          >
-            {{ authStore.overview.pending_approvals }}
-          </el-tag>
-        </button>
-
-        <button
-          class="nav-item"
-          :class="{ active: activeMenu === '/memories' }"
-          @click="go('/memories')"
-        >
-          <el-icon><Collection /></el-icon>
-          <span>长期记忆治理</span>
-          <el-tag
-            v-if="authStore.overview && authStore.overview.pending_memories > 0"
-            size="small"
-            type="primary"
-            effect="dark"
-            round
-          >
-            {{ authStore.overview.pending_memories }}
-          </el-tag>
-        </button>
-
-        <button
-          class="nav-item"
-          :class="{ active: activeMenu === '/audit' }"
-          @click="go('/audit')"
-        >
-          <el-icon><DocumentChecked /></el-icon>
-          <span>全链路安全审计</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="health-row">
-          <span
-            class="dot"
-            :class="authStore.health.status === 'ok' ? 'ok' : 'bad'"
-          />
-          <span>
-            {{
-              authStore.health.status === "ok"
-                ? "MySQL / Redis 在线"
-                : "后端服务降级或离线"
-            }}
-          </span>
-        </div>
-        <div class="arch-note">Vue 3 SPA · FastAPI · FastMCP · Mem0</div>
-      </div>
-    </aside>
-
-    <!-- 右侧主工作区 -->
-    <div class="main-column">
-      <header class="topbar">
-        <div class="topbar-left">
-          <span class="page-title">{{ route.meta.title || "控制台" }}</span>
-          <el-tag v-if="authStore.user" size="small" effect="plain" class="mono">
-            租户：{{ authStore.user.tenant_id }}
-          </el-tag>
-          <el-tag v-if="authStore.user" size="small" :type="roleTagType" effect="dark">
-            {{ roleLabel }}
-          </el-tag>
+      <!-- 左侧导航栏 -->
+      <aside class="sidebar" :class="{ 'mobile-open': mobileNavOpen }">
+        <div class="brand-box">
+          <div class="brand-logo">MG</div>
+          <div class="brand-meta">
+            <div class="brand-title">MCP-MemGate</div>
+            <div class="brand-sub">工业运维记忆与权限网关</div>
+          </div>
         </div>
 
-        <div class="topbar-right">
-          <el-select
-            v-model="selectedPresetKey"
-            size="small"
-            style="width: 250px"
-            :loading="switching"
-            placeholder="快速切换多租户演示角色"
-            @change="handleSwitchAccount"
+        <nav class="nav-list">
+          <button
+            class="nav-item"
+            :class="{ active: activeMenu === '/chat' }"
+            @click="go('/chat')"
           >
-            <el-option
-              v-for="item in DEMO_ACCOUNT_PRESETS"
-              :key="item.key"
-              :label="item.label"
-              :value="item.key"
+            <el-icon><ChatDotRound /></el-icon>
+            <span>智能诊断对话台</span>
+          </button>
+
+          <button
+            class="nav-item"
+            :class="{ active: activeMenu === '/devices' }"
+            @click="go('/devices')"
+          >
+            <el-icon><Monitor /></el-icon>
+            <span>设备台账与工单</span>
+            <el-tag
+              v-if="authStore.overview && authStore.overview.device_warning > 0"
+              size="small"
+              type="warning"
+              effect="dark"
+              round
             >
-              <div style="display: flex; flex-direction: column; line-height: 1.3; padding: 2px 0">
-                <span>{{ item.label }}</span>
-                <span style="font-size: 11px; color: #94a3b8">{{ item.roleDesc }}</span>
-              </div>
-            </el-option>
-          </el-select>
-          <el-button size="small" @click="authStore.refreshHealth(); authStore.refreshOverview()">
-            刷新状态
-          </el-button>
-          <el-link href="/docs" target="_blank" type="primary" :underline="false" style="font-size: 12px">
-            API 文档
-          </el-link>
-        </div>
-      </header>
+              {{ authStore.overview.device_warning }}
+            </el-tag>
+          </button>
 
-      <main class="page-content">
-        <router-view />
-      </main>
+          <button
+            class="nav-item"
+            :class="{ active: activeMenu === '/approvals' }"
+            @click="go('/approvals')"
+          >
+            <el-icon><Stamp /></el-icon>
+            <span>高危审批中心</span>
+            <el-tag
+              v-if="authStore.overview && authStore.overview.pending_approvals > 0"
+              size="small"
+              type="danger"
+              effect="dark"
+              round
+            >
+              {{ authStore.overview.pending_approvals }}
+            </el-tag>
+          </button>
+
+          <button
+            class="nav-item"
+            :class="{ active: activeMenu === '/memories' }"
+            @click="go('/memories')"
+          >
+            <el-icon><Collection /></el-icon>
+            <span>长期记忆治理</span>
+            <el-tag
+              v-if="authStore.overview && authStore.overview.pending_memories > 0"
+              size="small"
+              type="primary"
+              effect="dark"
+              round
+            >
+              {{ authStore.overview.pending_memories }}
+            </el-tag>
+          </button>
+
+          <button
+            class="nav-item"
+            :class="{ active: activeMenu === '/audit' }"
+            @click="go('/audit')"
+          >
+            <el-icon><DocumentChecked /></el-icon>
+            <span>全链路安全审计</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="health-grid">
+            <span class="health-pill">
+              <span class="dot" :class="authStore.health.components.mysql === 'up' ? 'ok' : 'bad'" />
+              MySQL
+            </span>
+            <span class="health-pill">
+              <span class="dot" :class="authStore.health.components.redis === 'up' ? 'ok' : 'bad'" />
+              Redis
+            </span>
+            <span class="health-pill">
+              <span class="dot" :class="authStore.health.mcp_gateway === 'up' ? 'ok' : 'warn'" />
+              MCP
+            </span>
+          </div>
+          <div class="arch-note">Vue 3 SPA · FastAPI · FastMCP · Mem0</div>
+        </div>
+      </aside>
+
+      <!-- 右侧主工作区 -->
+      <div class="main-column">
+        <header class="topbar">
+          <div class="topbar-left">
+            <el-button
+              class="mobile-menu-btn"
+              size="small"
+              text
+              @click="mobileNavOpen = !mobileNavOpen"
+            >
+              <el-icon size="18"><Expand /></el-icon>
+            </el-button>
+            <span class="page-title">{{ route.meta.title || "控制台" }}</span>
+            <el-tag v-if="authStore.user" size="small" effect="plain" class="mono hide-xs">
+              租户：{{ authStore.user.tenant_id }}
+            </el-tag>
+            <el-tag v-if="authStore.user" size="small" :type="roleTagType" effect="dark" class="hide-xs">
+              {{ roleLabel }}
+            </el-tag>
+          </div>
+
+          <div class="topbar-right">
+            <el-select
+              v-model="selectedPresetKey"
+              size="small"
+              class="role-select"
+              :loading="switching"
+              placeholder="快速切换多租户演示角色"
+              @change="handleSwitchAccount"
+            >
+              <el-option
+                v-for="item in DEMO_ACCOUNT_PRESETS"
+                :key="item.key"
+                :label="item.label"
+                :value="item.key"
+              >
+                <div style="display: flex; flex-direction: column; line-height: 1.3; padding: 2px 0">
+                  <span>{{ item.label }}</span>
+                  <span style="font-size: 11px; color: #94a3b8">{{ item.roleDesc }}</span>
+                </div>
+              </el-option>
+            </el-select>
+            <el-button size="small" class="hide-xs" @click="refreshAll">
+              <el-icon style="margin-right: 4px"><Refresh /></el-icon>
+              刷新
+            </el-button>
+            <el-link href="/docs" target="_blank" type="primary" :underline="false" class="hide-xs" style="font-size: 12px">
+              API 文档
+            </el-link>
+          </div>
+        </header>
+
+        <main class="page-content">
+          <!-- 对话页启用 keep-alive，跨页查看审批/审计再返回不会丢失诊断上下文 -->
+          <router-view v-slot="{ Component }">
+            <keep-alive :include="['ChatView']">
+              <component :is="Component" />
+            </keep-alive>
+          </router-view>
+        </main>
+      </div>
     </div>
-  </div>
+  </el-config-provider>
 </template>
 
 <style scoped>
@@ -218,6 +275,11 @@ onMounted(async () => {
   width: 100vw;
   overflow: hidden;
   background: var(--mg-bg);
+  position: relative;
+}
+
+.mobile-mask {
+  display: none;
 }
 
 .sidebar {
@@ -227,6 +289,7 @@ onMounted(async () => {
   border-right: 1px solid var(--mg-border);
   display: flex;
   flex-direction: column;
+  z-index: 40;
 }
 
 .brand-box {
@@ -308,25 +371,37 @@ onMounted(async () => {
   color: var(--mg-muted);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
-.health-row {
+.health-grid {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--mg-text);
+  font-size: 11.5px;
 }
 
 .dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
 }
 
 .dot.ok {
   background: #22c55e;
-  box-shadow: 0 0 8px rgba(34, 197, 94, 0.7);
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.75);
+}
+
+.dot.warn {
+  background: #f59e0b;
 }
 
 .dot.bad {
@@ -350,11 +425,11 @@ onMounted(async () => {
   flex-shrink: 0;
   background: var(--mg-surface);
   border-bottom: 1px solid var(--mg-border);
-  padding: 0 20px;
+  padding: 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .topbar-left,
@@ -362,12 +437,23 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+
+.mobile-menu-btn {
+  display: none;
+  padding: 4px 6px;
+}
+
+.role-select {
+  width: 248px;
 }
 
 .page-title {
   font-size: 15.5px;
   font-weight: 700;
   color: #f8fafc;
+  white-space: nowrap;
 }
 
 .page-content {
@@ -375,5 +461,44 @@ onMounted(async () => {
   min-height: 0;
   overflow: auto;
   padding: 16px 20px;
+}
+
+@media (max-width: 900px) {
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
+
+  .mobile-mask {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    z-index: 35;
+  }
+
+  .sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+  }
+
+  .sidebar.mobile-open {
+    transform: translateX(0);
+  }
+
+  .role-select {
+    width: 185px;
+  }
+
+  .hide-xs {
+    display: none;
+  }
+
+  .page-content {
+    padding: 12px;
+  }
 }
 </style>

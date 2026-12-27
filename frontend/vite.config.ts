@@ -1,10 +1,23 @@
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
+import AutoImport from "unplugin-auto-import/vite";
+import Components from "unplugin-vue-components/vite";
+import { ElementPlusResolver } from "unplugin-vue-components/resolvers";
 
-// 前后端分离开发代理：前端运行在 5173，将 /api 与 /health 透明转发至 FastAPI 8000
+// 前后端分离开发代理与按需 Tree-Shaking 构建配置
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    AutoImport({
+      resolvers: [ElementPlusResolver()],
+      dts: "src/auto-imports.d.ts",
+    }),
+    Components({
+      resolvers: [ElementPlusResolver()],
+      dts: "src/components.d.ts",
+    }),
+  ],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
@@ -27,13 +40,24 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
-    chunkSizeWarningLimit: 1200,
+    chunkSizeWarningLimit: 600,
     rollupOptions: {
       output: {
-        manualChunks: {
-          "vue-vendor": ["vue", "vue-router", "pinia", "axios"],
-          "element-plus": ["element-plus", "@element-plus/icons-vue"],
-          "markdown-vendor": ["marked", "dompurify"],
+        // 仅抽离稳定公共基础库，让 Element Plus 组件按路由懒加载自然拆分（首屏不加载 ElTable 等重组件）
+        manualChunks(id: string) {
+          if (!id.includes("node_modules")) return;
+          if (id.includes("marked") || id.includes("dompurify")) {
+            return "markdown-vendor";
+          }
+          if (
+            id.includes("/vue/") ||
+            id.includes("/@vue/") ||
+            id.includes("vue-router") ||
+            id.includes("pinia") ||
+            id.includes("axios")
+          ) {
+            return "vue-vendor";
+          }
         },
       },
     },

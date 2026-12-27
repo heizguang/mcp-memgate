@@ -63,6 +63,7 @@ export const useAuthStore = defineStore("auth", () => {
     status: "offline",
     version: "-",
     components: { mysql: "down", redis: "down" },
+    mcp_gateway: "down",
     errors: {},
   });
   const overview = ref<TenantOverview | null>(null);

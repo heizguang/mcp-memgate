@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import desc, func, select
+from sqlalchemy import case, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import db_session_dep, get_current_user
@@ -30,30 +30,22 @@ async def get_tenant_overview(
     user: UserContext = Depends(get_current_user),
     session: AsyncSession = Depends(db_session_dep),
 ) -> dict[str, object]:
-    """按当前厂区租户统计设备健康、待审批高危单、长期记忆治理与工单指标。"""
+    """按当前厂区租户通过条件聚合一次性统计设备健康、待审批高危单、记忆治理与工单指标。"""
     tid = user.tenant_id
 
-    device_total = int(
-        await session.scalar(select(func.count()).select_from(Device).where(Device.tenant_id == tid))
-        or 0
-    )
-    device_warning = int(
-        await session.scalar(
-            select(func.count())
-            .select_from(Device)
-            .where(Device.tenant_id == tid, Device.status == "WARNING")
+    # 1. 设备台账单次条件聚合（替代 3 次串行 COUNT）
+    dev_row = (
+        await session.execute(
+            select(
+                func.count().label("total"),
+                func.sum(case((Device.status == "RUNNING", 1), else_=0)).label("running"),
+                func.sum(case((Device.status == "WARNING", 1), else_=0)).label("warning"),
+                func.sum(case((Device.status == "MAINTENANCE", 1), else_=0)).label("maintenance"),
+            ).where(Device.tenant_id == tid)
         )
-        or 0
-    )
-    device_maintenance = int(
-        await session.scalar(
-            select(func.count())
-            .select_from(Device)
-            .where(Device.tenant_id == tid, Device.status == "MAINTENANCE")
-        )
-        or 0
-    )
+    ).one()
 
+    # 2. 待审批高危单统计
     appr_stmt = (
         select(func.count())
         .select_from(ApprovalRequest)
@@ -66,6 +58,7 @@ async def get_tenant_overview(
         appr_stmt = appr_stmt.where(ApprovalRequest.requester_id == user.user_id)
     pending_approvals = int(await session.scalar(appr_stmt) or 0)
 
+    # 3. 在办维修工单统计
     open_tickets = int(
         await session.scalar(
             select(func.count())
@@ -78,23 +71,23 @@ async def get_tenant_overview(
         or 0
     )
 
-    def _mem_count_stmt(mem_status: MemoryStatus):
-        stmt = (
-            select(func.count())
-            .select_from(MemoryCandidate)
-            .where(
-                MemoryCandidate.tenant_id == tid,
-                MemoryCandidate.status == mem_status.value,
-            )
-        )
-        if user.role != UserRole.ADMIN:
-            stmt = stmt.where(MemoryCandidate.user_id == user.user_id)
-        return stmt
+    # 4. 长期记忆候选表单次条件聚合（替代 3 次串行 COUNT）
+    mem_stmt = select(
+        func.sum(case((MemoryCandidate.status == MemoryStatus.PENDING.value, 1), else_=0)).label(
+            "pending"
+        ),
+        func.sum(case((MemoryCandidate.status == MemoryStatus.CONFIRMED.value, 1), else_=0)).label(
+            "confirmed"
+        ),
+        func.sum(
+            case((MemoryCandidate.status == MemoryStatus.BLOCKED_PII.value, 1), else_=0)
+        ).label("blocked_pii"),
+    ).where(MemoryCandidate.tenant_id == tid)
+    if user.role != UserRole.ADMIN:
+        mem_stmt = mem_stmt.where(MemoryCandidate.user_id == user.user_id)
+    mem_row = (await session.execute(mem_stmt)).one()
 
-    pending_memories = int(await session.scalar(_mem_count_stmt(MemoryStatus.PENDING)) or 0)
-    confirmed_memories = int(await session.scalar(_mem_count_stmt(MemoryStatus.CONFIRMED)) or 0)
-    blocked_pii_memories = int(await session.scalar(_mem_count_stmt(MemoryStatus.BLOCKED_PII)) or 0)
-
+    # 5. 安全审计记录总数
     audit_stmt = select(func.count()).select_from(AuditLog).where(AuditLog.tenant_id == tid)
     if user.role != UserRole.ADMIN:
         audit_stmt = audit_stmt.where(AuditLog.user_id == user.user_id)
@@ -103,14 +96,15 @@ async def get_tenant_overview(
     return {
         "tenant_id": tid,
         "role": user.role.value,
-        "device_total": device_total,
-        "device_warning": device_warning,
-        "device_maintenance": device_maintenance,
+        "device_total": int(dev_row.total or 0),
+        "device_running": int(dev_row.running or 0),
+        "device_warning": int(dev_row.warning or 0),
+        "device_maintenance": int(dev_row.maintenance or 0),
         "pending_approvals": pending_approvals,
         "open_tickets": open_tickets,
-        "pending_memories": pending_memories,
-        "confirmed_memories": confirmed_memories,
-        "blocked_pii_memories": blocked_pii_memories,
+        "pending_memories": int(mem_row.pending or 0),
+        "confirmed_memories": int(mem_row.confirmed or 0),
+        "blocked_pii_memories": int(mem_row.blocked_pii or 0),
         "audit_total": audit_total,
     }
 
