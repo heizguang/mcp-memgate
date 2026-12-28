@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { apiService } from "@/api/services";
 import { useAuthStore } from "@/stores/auth";
+import { formatShortDateTime } from "@/utils/format";
 import type { MemoryCandidateItem, MemorySearchHit } from "@/types";
 
 const authStore = useAuthStore();
@@ -20,6 +21,9 @@ const candidates = ref<MemoryCandidateItem[]>([]);
 const searchQuery = ref("3号槽电流抖动怎么修");
 const searchDevice = ref("");
 const searchHits = ref<MemorySearchHit[]>([]);
+
+const detailVisible = ref(false);
+const activeCandidate = ref<MemoryCandidateItem | null>(null);
 
 async function loadCandidates(): Promise<void> {
   if (!authStore.isAuthenticated) return;
@@ -148,6 +152,46 @@ function statusTagType(status: string): "success" | "warning" | "danger" | "info
   return "info";
 }
 
+function inspectCandidate(item: MemoryCandidateItem): void {
+  activeCandidate.value = item;
+  detailVisible.value = true;
+}
+
+async function copyContent(text: string): Promise<void> {
+  if (!text) return;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textarea);
+    }
+    ElMessage.success("已复制记忆正文至剪贴板");
+  } catch {
+    ElMessage.warning("当前浏览器限制自动复制，请手动选中复制");
+  }
+}
+
+async function handleDrawerConfirm(): Promise<void> {
+  if (!activeCandidate.value) return;
+  const target = activeCandidate.value;
+  await handleConfirm(target);
+  detailVisible.value = false;
+}
+
+async function handleDrawerReject(): Promise<void> {
+  if (!activeCandidate.value) return;
+  const target = activeCandidate.value;
+  await handleReject(target);
+  detailVisible.value = false;
+}
+
 watch(() => authStore.authVersion, () => loadCandidates());
 onMounted(() => loadCandidates());
 </script>
@@ -252,17 +296,73 @@ onMounted(() => loadCandidates());
         <el-table-column prop="mem0_memory_id" label="Mem0 ID" width="135" show-overflow-tooltip>
           <template #default="{ row }"><span class="mono">{{ row.mem0_memory_id || "-" }}</span></template>
         </el-table-column>
-        <el-table-column v-if="!isViewer" label="操作" width="200">
+        <el-table-column label="操作" :width="isViewer ? 72 : 230">
           <template #default="{ row }">
-            <template v-if="row.status === 'PENDING'">
-              <el-button size="small" type="success" @click="handleConfirm(row as MemoryCandidateItem)">确认入库</el-button>
-              <el-button size="small" type="warning" plain @click="handleReject(row as MemoryCandidateItem)">拒绝</el-button>
+            <el-button size="small" link type="primary" @click="inspectCandidate(row as MemoryCandidateItem)">
+              详情
+            </el-button>
+            <template v-if="!isViewer">
+              <template v-if="row.status === 'PENDING'">
+                <el-button size="small" type="success" @click="handleConfirm(row as MemoryCandidateItem)">确认入库</el-button>
+                <el-button size="small" type="warning" plain @click="handleReject(row as MemoryCandidateItem)">拒绝</el-button>
+              </template>
+              <el-button size="small" link type="danger" @click="handleDelete(row as MemoryCandidateItem)">删除</el-button>
             </template>
-            <el-button size="small" link type="danger" @click="handleDelete(row as MemoryCandidateItem)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
+
+    <!-- 单条长期记忆 / PII 拦截指纹完整详情抽屉 -->
+    <el-drawer v-model="detailVisible" title="长期记忆治理详情" size="520px">
+      <div v-if="activeCandidate" class="detail-drawer">
+        <el-descriptions :column="1" border size="small">
+          <el-descriptions-item label="候选编号">
+            <span class="mono">{{ activeCandidate.candidate_id }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="租户 / 提交人">
+            {{ activeCandidate.tenant_id }} / {{ activeCandidate.user_id }}
+          </el-descriptions-item>
+          <el-descriptions-item label="关联设备">
+            <span class="mono">{{ activeCandidate.device_code || "通用设备" }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="经验分类">{{ activeCandidate.category }}</el-descriptions-item>
+          <el-descriptions-item label="审核状态">
+            <el-tag size="small" :type="statusTagType(activeCandidate.status)" effect="dark">
+              {{ activeCandidate.status }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="Mem0 向量 ID">
+            <span class="mono">{{ activeCandidate.mem0_memory_id || "未写入向量库" }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="暂存时间">
+            <span class="mono" :title="activeCandidate.created_at">
+              {{ formatShortDateTime(activeCandidate.created_at, true) }}
+            </span>
+          </el-descriptions-item>
+          <el-descriptions-item label="确认入库时间">
+            <span class="mono" :title="activeCandidate.confirmed_at || ''">
+              {{ formatShortDateTime(activeCandidate.confirmed_at, true) }}
+            </span>
+          </el-descriptions-item>
+        </el-descriptions>
+
+        <div class="detail-content-head">
+          <span class="detail-label">
+            {{ activeCandidate.pii_flagged ? "PII / 密钥安全拦截指纹（零原文落库）" : "四要素标准化排障正文" }}
+          </span>
+          <el-button size="small" link type="primary" @click="copyContent(activeCandidate.content)">
+            复制全文
+          </el-button>
+        </div>
+        <pre class="detail-pre">{{ activeCandidate.content }}</pre>
+
+        <div v-if="!isViewer && activeCandidate.status === 'PENDING'" class="detail-actions">
+          <el-button type="success" size="small" @click="handleDrawerConfirm">核实无误，确认写入 Mem0</el-button>
+          <el-button type="warning" plain size="small" @click="handleDrawerReject">拒绝该候选记忆</el-button>
+        </div>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -333,5 +433,42 @@ onMounted(() => loadCandidates());
   align-items: center;
   gap: 8px;
   margin-bottom: 4px;
+}
+
+.detail-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.detail-content-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.detail-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mg-muted);
+}
+
+.detail-pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--mg-code-bg);
+  border: 1px solid var(--mg-border);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--mg-code-text);
+}
+
+.detail-actions {
+  display: flex;
+  gap: 8px;
+  padding-top: 4px;
 }
 </style>
