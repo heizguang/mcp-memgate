@@ -101,6 +101,10 @@ class Settings(BaseSettings):
     memory_top_k: int = Field(default=5, description="长期记忆召回条数上限")
     memory_score_threshold: float = Field(default=0.7, description="长期记忆相似度阈值")
     approval_expire_minutes: int = Field(default=120, description="高危审批单默认过期分钟数")
+    approval_disallow_self_approve: bool = Field(
+        default=True,
+        description="是否禁止审批人自批自审本人发起的高危审批单（职责分离 SoD）",
+    )
 
     @property
     def mysql_async_url(self) -> str:

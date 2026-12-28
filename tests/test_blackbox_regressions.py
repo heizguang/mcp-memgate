@@ -312,3 +312,71 @@ async def test_p1_8_9_and_p2_api_contracts_rbac_and_logout_revocation() -> None:
             await r.delete(*rl_keys)
         await close_redis()
         await close_db()
+
+
+async def test_sod_admin_cannot_self_approve_own_l2_request() -> None:
+    """验证职责分离（SoD）：admin 发起的高危审批单禁止本人自批（403），但允许本人拒绝。"""
+    trace_id = f"tr-reg-sod-{uuid.uuid4().hex[:8]}"
+    sess_id = f"sess-reg-sod-{uuid.uuid4().hex[:8]}"
+    engine = PolicyEngine()
+    ctx = GatewayContext(
+        tenant_id="plant_a",
+        user_id="u_admin_a",
+        username="车间主管张工",
+        role=UserRole.ADMIN,
+        trace_id=trace_id,
+        session_id=sess_id,
+        turn_index=1,
+    )
+    args = {"device_code": "CELL-03", "reason": "职责分离单测停机申请", "estimated_hours": 1.0}
+    approval_id = ""
+    exec_id = ""
+    transport = httpx.ASGITransport(app=app)
+    try:
+        pol = await engine.authorize_call(ctx, "dispatch_shutdown_notice", args)
+        res = await engine.intercept_l2_high_risk(ctx, pol, "dispatch_shutdown_notice", args, 0.0)
+        approval_id = res["approval_id"]
+        exec_id = res["execution_id"]
+
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            login_res = await client.post(
+                "/api/v1/auth/login",
+                json={"tenant_id": "plant_a", "account": "u_admin_a", "password": "admin123"},
+            )
+            assert login_res.status_code == 200
+            a_auth = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+            # 自批必须被职责分离拦截返回 403
+            self_approve = await client.post(
+                f"/api/v1/approvals/{approval_id}/decision",
+                headers=a_auth,
+                json={"decision": "approve", "note": "尝试自批自审"},
+            )
+            assert self_approve.status_code == 403
+            assert "职责分离" in self_approve.json()["detail"]
+
+            # 本人拒绝/撤回允许放行
+            self_reject = await client.post(
+                f"/api/v1/approvals/{approval_id}/decision",
+                headers=a_auth,
+                json={"decision": "reject", "note": "取消高危申请"},
+            )
+            assert self_reject.status_code == 200
+            assert self_reject.json()["approval_status"] == "REJECTED"
+    finally:
+        from app.models.orm import ApprovalRequest
+
+        async with db_transaction() as session:
+            if approval_id:
+                await session.execute(
+                    delete(ApprovalRequest).where(ApprovalRequest.approval_id == approval_id)
+                )
+            if exec_id:
+                await session.execute(delete(ToolExecution).where(ToolExecution.execution_id == exec_id))
+            await session.execute(delete(AuditLog).where(AuditLog.trace_id == trace_id))
+        r = get_redis_client()
+        rl_keys = [k async for k in r.scan_iter("memgate:rl:plant_a:*")]
+        if rl_keys:
+            await r.delete(*rl_keys)
+        await close_redis()
+        await close_db()

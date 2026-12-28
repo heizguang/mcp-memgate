@@ -9,6 +9,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import db_session_dep, get_current_user, require_admin
+from app.config import get_settings
 from app.infra.db import db_transaction
 from app.infra.logging_conf import get_logger
 from app.infra.redis_client import ShortTermSessionStore
@@ -81,6 +82,32 @@ async def decide_approval(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"审批单当前状态为 {appr.status}，无法重复审批",
+            )
+
+        # 职责分离（SoD）防线：禁止管理员自批自审本人发起的高危单（允许本人撤回/拒绝）
+        if (
+            req.decision == "approve"
+            and get_settings().approval_disallow_self_approve
+            and appr.requester_id == admin.user_id
+        ):
+            add_audit_log(
+                session,
+                trace_id=admin.trace_id,
+                tenant_id=admin.tenant_id,
+                user_id=admin.user_id,
+                action_type="POLICY_DENY",
+                target=appr.tool_name,
+                decision=AuditDecision.DENY,
+                detail_json={
+                    "approval_id": approval_id,
+                    "requester_id": appr.requester_id,
+                    "reason": "触发职责分离(SoD)校验：禁止管理员自批自审本人发起的高危操作",
+                },
+            )
+            await session.flush()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="职责分离（SoD）拦截：禁止管理员自批自审本人发起的高危审批单，请由其他主管复核或选择拒绝",
             )
 
         exec_row = await session.scalar(
