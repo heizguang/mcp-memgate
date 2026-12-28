@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { apiService } from "@/api/services";
 import { useAuthStore } from "@/stores/auth";
+import { formatShortDateTime } from "@/utils/format";
 import type { DeviceItem, DeviceMetricItem, MaintenanceTicketItem } from "@/types";
 
 interface MetricTrendCard {
@@ -294,7 +295,11 @@ onMounted(() => loadData());
           </template>
         </el-table-column>
         <el-table-column prop="status" label="状态" width="95" />
-        <el-table-column prop="created_at" label="创建时间" width="160" />
+        <el-table-column prop="created_at" label="创建时间" width="132" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="mono" :title="row.created_at">{{ formatShortDateTime(row.created_at, true) }}</span>
+          </template>
+        </el-table-column>
       </el-table>
     </el-card>
 
@@ -380,7 +385,11 @@ onMounted(() => loadData());
         <el-table-column prop="alarm_code" label="故障码" width="100">
           <template #default="{ row }"><span class="mono">{{ row.alarm_code || "-" }}</span></template>
         </el-table-column>
-        <el-table-column prop="recorded_at" label="采集时间" min-width="145" />
+        <el-table-column prop="recorded_at" label="采集时间" min-width="132" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="mono" :title="row.recorded_at">{{ formatShortDateTime(row.recorded_at, true) }}</span>
+          </template>
+        </el-table-column>
       </el-table>
     </el-drawer>
   </div>

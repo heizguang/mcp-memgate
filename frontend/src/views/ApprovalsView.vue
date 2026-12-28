@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { apiService } from "@/api/services";
 import { useAuthStore } from "@/stores/auth";
+import { formatShortDateTime } from "@/utils/format";
 import type { ApprovalItem, ExecutionDetail } from "@/types";
 
 const authStore = useAuthStore();
@@ -115,11 +116,6 @@ async function handleRenew(item: ApprovalItem): Promise<void> {
   }
 }
 
-function shortTime(iso: string): string {
-  if (!iso) return "-";
-  return iso.replace(/^\d{4}-/, "").replace("T", " ").replace(/:\d{2}\+.*$/, "");
-}
-
 function jumpAudit(traceId: string): void {
   execDialogVisible.value = false;
   router.push({ path: "/audit", query: { trace_id: traceId } });
@@ -187,7 +183,7 @@ onUnmounted(() => stopExecPoll());
           </template>
         </el-table-column>
         <el-table-column prop="expires_at" label="有效期至" width="102" show-overflow-tooltip>
-          <template #default="{ row }"><span class="mono" :title="row.expires_at">{{ shortTime(row.expires_at) }}</span></template>
+          <template #default="{ row }"><span class="mono" :title="row.expires_at">{{ formatShortDateTime(row.expires_at, false) }}</span></template>
         </el-table-column>
         <el-table-column label="操作" width="205">
           <template #default="{ row }">

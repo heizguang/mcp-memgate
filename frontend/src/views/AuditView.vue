@@ -4,6 +4,7 @@ import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
 import { apiService } from "@/api/services";
 import { useAuthStore } from "@/stores/auth";
+import { formatShortDateTime } from "@/utils/format";
 import type { AuditLogItem } from "@/types";
 
 const FALLBACK_ACTIONS = [
@@ -98,12 +99,6 @@ function exportAuditJson(): void {
   ElMessage.success(`已导出 ${logs.value.length} 条审计记录`);
 }
 
-function shortTime(iso: string): string {
-  if (!iso) return "-";
-  // 将 2026-12-27T17:25:01+08:00 压缩为 12-27 17:25:01（完整带时区时间在详情抽屉展示）
-  return iso.replace(/^\d{4}-/, "").replace("T", " ").replace(/\+.*$/, "");
-}
-
 function decisionTagType(decision: string): "success" | "warning" | "danger" {
   if (decision === "ALLOW") return "success";
   if (decision === "REQUIRE_APPROVAL") return "warning";
@@ -174,7 +169,7 @@ onMounted(() => { loadMeta(); loadAudit(); });
       :empty-text="loading ? '正在加载不可变审计日志...' : '当前暂无匹配的审计记录'"
     >
       <el-table-column prop="created_at" label="时间" width="118" show-overflow-tooltip>
-        <template #default="{ row }"><span class="mono" :title="row.created_at">{{ shortTime(row.created_at) }}</span></template>
+        <template #default="{ row }"><span class="mono" :title="row.created_at">{{ formatShortDateTime(row.created_at, true) }}</span></template>
       </el-table-column>
       <el-table-column prop="trace_id" label="trace_id" width="138" show-overflow-tooltip>
         <template #default="{ row }">
