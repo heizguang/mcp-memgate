@@ -14,10 +14,12 @@ from __future__ import annotations
 import uuid
 
 import httpx
-from sqlalchemy import delete
+import pytest
+from sqlalchemy import delete, select
 
 from app.agent.context_builder import build_agent_context
 from app.agent.loop import is_prompt_injection_attempt, should_auto_enqueue_memory
+from app.config import get_settings
 from app.infra.db import close_db, db_transaction
 from app.infra.redis_client import close_redis, get_redis_client
 from app.main import app
@@ -388,6 +390,52 @@ async def test_sod_admin_cannot_self_approve_own_l2_request() -> None:
             await session.execute(delete(AuditLog).where(AuditLog.trace_id == trace_id))
         r = get_redis_client()
         rl_keys = [k async for k in r.scan_iter("memgate:rl:plant_a:*")]
+        if rl_keys:
+            await r.delete(*rl_keys)
+        await close_redis()
+        await close_db()
+
+
+async def test_auth_login_rate_limit_429_and_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证登录防爆破限流超阈值返回 429，并以独立事务写入 POLICY_DENY 不可变审计记录。"""
+    trace_id = f"tr-reg-rl-{uuid.uuid4().hex[:8]}"
+    account = f"brute_{uuid.uuid4().hex[:6]}"
+    monkeypatch.setattr(get_settings(), "login_rate_limit_per_min", 2)
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            payload = {"tenant_id": "plant_a", "account": account, "password": "wrong_password"}
+            r1 = await client.post("/api/v1/auth/login", json=payload)
+            r2 = await client.post("/api/v1/auth/login", json=payload)
+            assert r1.status_code == 401
+            assert r2.status_code == 401
+
+            # 第 3 次超限必须返回 429 并独立落库 POLICY_DENY 审计
+            r3 = await client.post(
+                "/api/v1/auth/login",
+                json=payload,
+                headers={"X-Trace-Id": trace_id},
+            )
+            assert r3.status_code == 429
+            assert "频繁" in r3.json()["detail"]
+
+        async with db_transaction() as session:
+            audit_row = await session.scalar(
+                select(AuditLog).where(
+                    AuditLog.trace_id == trace_id,
+                    AuditLog.action_type == "POLICY_DENY",
+                    AuditLog.target == "auth_login",
+                )
+            )
+            assert audit_row is not None
+            assert audit_row.decision == "DENY"
+            assert audit_row.user_id == account
+            assert (audit_row.detail_json or {}).get("limit_per_min") == 2
+    finally:
+        async with db_transaction() as session:
+            await session.execute(delete(AuditLog).where(AuditLog.trace_id == trace_id))
+        r = get_redis_client()
+        rl_keys = [k async for k in r.scan_iter(f"memgate:rl:plant_a:*{account}*")]
         if rl_keys:
             await r.delete(*rl_keys)
         await close_redis()

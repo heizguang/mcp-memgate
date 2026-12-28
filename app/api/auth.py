@@ -14,11 +14,12 @@ from app.api.deps import (
     get_current_user,
 )
 from app.config import get_settings
-from app.infra.logging_conf import get_logger
+from app.infra.logging_conf import generate_trace_id, get_logger, trace_id_var
 from app.infra.redis_client import SlidingWindowRateLimiter
 from app.infra.security import create_access_token, revoke_token_jti, verify_password
+from app.mcp_gateway.audit import write_audit_standalone
 from app.models.orm import User
-from app.models.schemas import UserContext
+from app.models.schemas import AuditDecision, UserContext
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1/auth", tags=["身份认证"])
@@ -63,6 +64,29 @@ async def login(
             limit_per_min=settings.login_rate_limit_per_min,
         )
         if not allowed:
+            req_trace = trace_id_var.get()
+            if not req_trace or req_trace == "-":
+                req_trace = request.headers.get("X-Trace-Id") or generate_trace_id()
+            try:
+                await write_audit_standalone(
+                    trace_id=req_trace,
+                    tenant_id=req.tenant_id.strip(),
+                    user_id=req.account.strip(),
+                    action_type="POLICY_DENY",
+                    target="auth_login",
+                    decision=AuditDecision.DENY,
+                    detail_json={
+                        "client_ip": client_ip,
+                        "account": req.account.strip(),
+                        "limit_per_min": settings.login_rate_limit_per_min,
+                        "reason": "登录尝试超过分钟级滑动窗口防爆破限流",
+                    },
+                )
+            except Exception as audit_exc:  # noqa: BLE001
+                logger.warning(
+                    "登录限流审计写入失败",
+                    extra={"extra_fields": {"error": str(audit_exc)}},
+                )
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="登录尝试过于频繁，请 1 分钟后重试",
