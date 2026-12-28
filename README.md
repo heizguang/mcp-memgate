@@ -2,15 +2,13 @@
 
 基于 **Vue 3 + TypeScript + FastMCP 4.2 + Mem0 2.2 + FastAPI + MySQL 8.0 + Redis + ARQ + Nginx** 构建的企业级工业设备故障诊断与维修派单 Agent 平台，采用**前后端分离架构**，面向本地 Windows 与 Linux 服务器原生 `venv` 部署（无需 Docker）。
 
-## 在线演示访问地址
+## 项目文档索引
 
+- **项目迭代演进日志**：[CHANGELOG.md](CHANGELOG.md)（按时间线记录核心里程碑、缺陷定位修复与安全加固）
 - **全面验收测试文档**：[docs/全面功能与安全验收测试指南.md](docs/全面功能与安全验收测试指南.md)（37 项端到端手工与安全验收测试用例）
-- **在线 Vue 3 中文控制台（固定公网地址，长期有效）**：http://120.48.136.242:8000
-- **API 交互文档（Swagger）**：http://120.48.136.242:8000/docs
-- **健康检查接口**：http://120.48.136.242:8000/health
-- **临时 HTTPS 域名（Serveo SSH 反向隧道）**：https://455ee0011ee9b2ff-120-48-136-242.serveousercontent.com （Serveo 匿名隧道每 10 分钟自动轮换前缀；如需固定 HTTPS 子域名可将服务器 `/opt/mcp-memgate/.ssh_serveo_ed25519.pub` 公钥绑定至免费 Serveo 账号）
+- **V1 vs V2 实测量化报告**：[eval/reports/report.md](eval/reports/report.md)（120 条工业诊断/安全/记忆评测与 50 并发压测数据）
 
-> 演示提示：进入页面后点击右上角下拉框即可一键切换角色（`巡检员小王 viewer` / `维修工老李 operator` / `车间主管张工 admin` / `二厂维修老赵 plant_b`），体验三层数据分流、RBAC 动态裁剪、L2 高危审批挂起恢复、Mem0 持久化记忆与 PII 拦截、以及全链路审计回放。
+> 体验提示：按下方「快速开始」完成本地或私有服务器部署后，进入控制台点击右上角下拉框即可一键切换角色（`巡检员小王 viewer` / `维修工老李 operator` / `车间主管张工 admin` / `二厂维修老赵 plant_b`），体验三层数据分流、RBAC 动态裁剪、L2 高危审批挂起恢复、Mem0 持久化记忆与 PII 拦截、以及全链路审计回放。
 
 ## 一、核心能力与业务闭环
 
@@ -43,7 +41,8 @@
 
 ```text
 mcp-memgate/
-├── CLAUDE.md                        # 项目全异步、安全底线、可观测与 Git 规范
+├── CLAUDE.md                        # 项目全异步、安全底线与工程开发规范
+├── CHANGELOG.md                     # 按时间线沉淀的迭代演进与缺陷修复日志
 ├── README.md                        # 架构说明、部署步骤、实测评测与项目复盘
 ├── docs/
 │   └── 全面功能与安全验收测试指南.md  # 37 项端到端手工功能、安全防线与 API 验收测试手册
@@ -83,7 +82,7 @@ mcp-memgate/
 │   ├── infra/                       # 异步 DB、Redis 锁与限流、JWT/脱敏安全工具、JSON 日志
 │   ├── models/                      # 9 张表 ORM 映射与 Pydantic v2 契约
 │   └── data/fault_manuals.json      # 8 类标准工业故障代码与维修手册
-├── tests/                           # 阶段一至阶段五全链路自动化测试（24 项用例）
+├── tests/                           # 阶段一至阶段五及黑盒回归全链路自动化测试（30 项用例）
 └── eval/
     ├── generate_cases.py            # 生成 120 条标准化评测集
     ├── cases/                       # fault_diag_60 / security_40 / memory_20
