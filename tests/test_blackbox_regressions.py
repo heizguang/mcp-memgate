@@ -344,9 +344,9 @@ async def test_sod_admin_cannot_self_approve_own_l2_request() -> None:
                 json={"tenant_id": "plant_a", "account": "u_admin_a", "password": "admin123"},
             )
             assert login_res.status_code == 200
-            a_auth = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+            a_auth = {"Authorization": f"Bearer {login_res.json()['access_token']}", "X-Trace-Id": trace_id}
 
-            # 自批必须被职责分离拦截返回 403
+            # 自批必须被职责分离拦截返回 403，且 POLICY_DENY 审计记录不能因事务回滚丢失
             self_approve = await client.post(
                 f"/api/v1/approvals/{approval_id}/decision",
                 headers=a_auth,
@@ -354,6 +354,18 @@ async def test_sod_admin_cannot_self_approve_own_l2_request() -> None:
             )
             assert self_approve.status_code == 403
             assert "职责分离" in self_approve.json()["detail"]
+
+            audit_res = await client.get(
+                f"/api/v1/audit?trace_id={trace_id}&action_type=POLICY_DENY",
+                headers=a_auth,
+            )
+            assert audit_res.status_code == 200
+            deny_rows = audit_res.json()
+            assert any(
+                r["decision"] == "DENY"
+                and (r.get("detail_json") or {}).get("approval_id") == approval_id
+                for r in deny_rows
+            ), f"SoD 拒绝审计日志未持久化: {deny_rows}"
 
             # 本人拒绝/撤回允许放行
             self_reject = await client.post(

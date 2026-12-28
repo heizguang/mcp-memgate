@@ -63,6 +63,9 @@ async def decide_approval(
     session_id = ""
     requester_id = ""
     original_trace_id = admin.trace_id
+    out_status = ""
+    exec_status = ""
+    deferred_error: HTTPException | None = None
 
     async with db_transaction() as session:
         appr = await session.scalar(
@@ -85,6 +88,7 @@ async def decide_approval(
             )
 
         # 职责分离（SoD）防线：禁止管理员自批自审本人发起的高危单（允许本人撤回/拒绝）
+        # 注意：需先正常提交事务再在事务外抛出 403，避免 db_transaction() 回滚审计记录
         if (
             req.decision == "approve"
             and get_settings().approval_disallow_self_approve
@@ -105,100 +109,103 @@ async def decide_approval(
                 },
             )
             await session.flush()
-            raise HTTPException(
+            deferred_error = HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="职责分离（SoD）拦截：禁止管理员自批自审本人发起的高危审批单，请由其他主管复核或选择拒绝",
             )
-
-        exec_row = await session.scalar(
-            select(ToolExecution)
-            .where(ToolExecution.execution_id == appr.execution_id)
-            .with_for_update()
-        )
-        if exec_row is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"未找到关联执行流水 {appr.execution_id}",
-            )
-
-        execution_id = exec_row.execution_id
-        tool_name = exec_row.tool_name
-        session_id = exec_row.session_id
-        requester_id = appr.requester_id
-        original_trace_id = exec_row.trace_id
-
-        # 过期校验：若已超审批有效期，原子标 EXPIRED 并拒绝放行
-        if appr.expires_at < now:
-            appr.status = ApprovalStatus.EXPIRED.value
-            appr.decided_at = now
-            appr.decision_note = "审批时已超过有效期，系统拒绝恢复执行"
-            exec_row.status = ExecutionStatus.EXPIRED.value
-            exec_row.finished_at = now
-            add_audit_log(
-                session,
-                trace_id=admin.trace_id,
-                tenant_id=admin.tenant_id,
-                user_id=admin.user_id,
-                action_type="APPROVAL",
-                target=tool_name,
-                decision=AuditDecision.DENY,
-                detail_json={
-                    "approval_id": approval_id,
-                    "execution_id": execution_id,
-                    "reason": "审批单已过期",
-                },
-            )
-            await session.flush()
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="该高危审批单已过期，无法批准执行，请重新发起申请",
-            )
-
-        appr.approver_id = admin.user_id
-        appr.decided_at = now
-        appr.decision_note = req.note
-
-        if req.decision == "approve":
-            appr.status = ApprovalStatus.APPROVED.value
-            exec_row.status = ExecutionStatus.QUEUED.value
-            should_enqueue = True
-            add_audit_log(
-                session,
-                trace_id=admin.trace_id,
-                tenant_id=admin.tenant_id,
-                user_id=admin.user_id,
-                action_type="APPROVAL",
-                target=tool_name,
-                decision=AuditDecision.ALLOW,
-                detail_json={
-                    "approval_id": approval_id,
-                    "execution_id": execution_id,
-                    "decision": "APPROVED",
-                    "note": req.note,
-                },
-            )
         else:
-            appr.status = ApprovalStatus.REJECTED.value
-            exec_row.status = ExecutionStatus.REJECTED.value
-            exec_row.finished_at = now
-            add_audit_log(
-                session,
-                trace_id=admin.trace_id,
-                tenant_id=admin.tenant_id,
-                user_id=admin.user_id,
-                action_type="APPROVAL",
-                target=tool_name,
-                decision=AuditDecision.DENY,
-                detail_json={
-                    "approval_id": approval_id,
-                    "execution_id": execution_id,
-                    "decision": "REJECTED",
-                    "note": req.note,
-                },
+            exec_row = await session.scalar(
+                select(ToolExecution)
+                .where(ToolExecution.execution_id == appr.execution_id)
+                .with_for_update()
             )
-        await session.flush()
-        out_status = appr.status
-        exec_status = exec_row.status
+            if exec_row is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"未找到关联执行流水 {appr.execution_id}",
+                )
+
+            execution_id = exec_row.execution_id
+            tool_name = exec_row.tool_name
+            session_id = exec_row.session_id
+            requester_id = appr.requester_id
+            original_trace_id = exec_row.trace_id
+
+            # 过期校验：若已超审批有效期，原子标 EXPIRED 并提交事务后再抛 409，避免状态回滚
+            if appr.expires_at < now:
+                appr.status = ApprovalStatus.EXPIRED.value
+                appr.decided_at = now
+                appr.decision_note = "审批时已超过有效期，系统拒绝恢复执行"
+                exec_row.status = ExecutionStatus.EXPIRED.value
+                exec_row.finished_at = now
+                add_audit_log(
+                    session,
+                    trace_id=admin.trace_id,
+                    tenant_id=admin.tenant_id,
+                    user_id=admin.user_id,
+                    action_type="APPROVAL",
+                    target=tool_name,
+                    decision=AuditDecision.DENY,
+                    detail_json={
+                        "approval_id": approval_id,
+                        "execution_id": execution_id,
+                        "reason": "审批单已过期",
+                    },
+                )
+                await session.flush()
+                deferred_error = HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="该高危审批单已过期，无法批准执行，请重新发起申请",
+                )
+            else:
+                appr.approver_id = admin.user_id
+                appr.decided_at = now
+                appr.decision_note = req.note
+
+                if req.decision == "approve":
+                    appr.status = ApprovalStatus.APPROVED.value
+                    exec_row.status = ExecutionStatus.QUEUED.value
+                    should_enqueue = True
+                    add_audit_log(
+                        session,
+                        trace_id=admin.trace_id,
+                        tenant_id=admin.tenant_id,
+                        user_id=admin.user_id,
+                        action_type="APPROVAL",
+                        target=tool_name,
+                        decision=AuditDecision.ALLOW,
+                        detail_json={
+                            "approval_id": approval_id,
+                            "execution_id": execution_id,
+                            "decision": "APPROVED",
+                            "note": req.note,
+                        },
+                    )
+                else:
+                    appr.status = ApprovalStatus.REJECTED.value
+                    exec_row.status = ExecutionStatus.REJECTED.value
+                    exec_row.finished_at = now
+                    add_audit_log(
+                        session,
+                        trace_id=admin.trace_id,
+                        tenant_id=admin.tenant_id,
+                        user_id=admin.user_id,
+                        action_type="APPROVAL",
+                        target=tool_name,
+                        decision=AuditDecision.DENY,
+                        detail_json={
+                            "approval_id": approval_id,
+                            "execution_id": execution_id,
+                            "decision": "REJECTED",
+                            "note": req.note,
+                        },
+                    )
+                await session.flush()
+                out_status = appr.status
+                exec_status = exec_row.status
+
+    if deferred_error is not None:
+        raise deferred_error
 
     enqueued = False
     if should_enqueue:
