@@ -1,0 +1,61 @@
+name: CI 自动化质检
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-check:
+    name: 后端代码规范与离线单元测试
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 安装后端依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 执行 Ruff 静态代码检查
+        run: ruff check app scripts eval tests
+
+      - name: 执行离线核心单元测试
+        run: |
+          pytest -v -m "not live" tests/ \
+            -k "test_llm or test_chat_completion or test_stream_chat_completion or orm_contains or json_log or settings_mysql or generate_colloquial or password_hash or pii_filter_on_100 or context_builder or eval_datasets or p0_2_pii_variants or p1_6_manual or p1_11_prompt"
+
+  frontend-build:
+    name: 前端 TypeScript 校验与生产构建
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 执行 vue-tsc 类型检查与 Vite 6 生产构建
+        run: npm run build

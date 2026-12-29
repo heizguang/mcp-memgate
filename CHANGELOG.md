@@ -4,6 +4,25 @@
 
 ---
 
+## 2026-12-29｜连接池与并发稳定性加固、审计导出升级与 CI 自动化
+
+- **LLM 异步连接池复用与瞬时重试增强**（`3406199`）
+  - 在 `AsyncLLMClient` 中引入进程级复用的 `httpx.AsyncClient` 连接池并在 FastAPI `lifespan` 退出时安全释放，消除多轮 ReAct 重复 TCP/TLS 握手；
+  - 统一识别 429/502/503/504 与网络超时异常，新增流式首包前安全退避重试及 4 项 `MockTransport` 纯离线单元测试（`tests/test_llm_client.py`）。
+- **Redis 会话锁 Lua 原子看门狗自动续期**（`fe9f787`）
+  - 为 `SessionLock` 新增 `_RENEW_LOCK_LUA` 脚本与后台看门狗续期协程（按 `TTL/3` 自动续期并在释放时回收任务），避免长链路流式对话中途锁提前过期。
+- **多组件并发健康探活与全局结构化异常兜底**（`355ec0c`）
+  - `/health` 改为 `asyncio.gather` 并发探测 MySQL / Redis / FastMCP 并新增分项耗时 `latencies_ms`；
+  - 注册全局 `unhandled_exception_handler`，返回带 `trace_id` 的脱敏 JSON 响应与 `X-Trace-Id` 响应头。
+- **安全审计目标筛选与 CSV 合规导出**（`99f6b06`）
+  - `GET /api/v1/audit` 新增 `target` 模糊过滤与 `offset` 分页偏移；前端审计页补充目标对象搜索框及带 UTF-8 BOM 的 RFC-4180 CSV 一键导出。
+- **前端 SSE 401 自动恢复与探活延迟提示**（`2da823b`）
+  - 补齐 `sse.ts` 流式对话遇到 401 时的 `memgate:unauthorized` 会话恢复派发，并在侧边栏健康指示灯悬停展示各组件实时探活耗时。
+- **GitHub Actions CI 持续集成流水线**
+  - 新增 `.github/workflows/ci.yml`，在每次推送与 PR 时自动并行执行 Ruff 静态检查、15 项离线核心单测与前端 `vue-tsc` + Vite 6 生产构建。
+
+---
+
 ## 2026-12-28｜审批与认证安全加固及前端交互优化
 
 - **高危审批职责分离（SoD）**（`ca745bf`）

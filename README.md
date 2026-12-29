@@ -1,5 +1,7 @@
 # MCP-MemGate：面向工业设备运维的持久化记忆与权限网关 Agent 平台
 
+[![CI 自动化质检](https://github.com/heizguang/mcp-memgate/actions/workflows/ci.yml/badge.svg)](https://github.com/heizguang/mcp-memgate/actions/workflows/ci.yml)
+
 基于 **Vue 3 + TypeScript + FastMCP 4.2 + Mem0 2.2 + FastAPI + MySQL 8.0 + Redis + ARQ + Nginx** 构建的企业级工业设备故障诊断与维修派单 Agent 平台，采用**前后端分离架构**，面向本地 Windows 与 Linux 服务器原生 `venv` 部署（无需 Docker）。
 
 ## 项目文档索引
@@ -41,6 +43,7 @@
 
 ```text
 mcp-memgate/
+├── .github/workflows/ci.yml         # GitHub Actions CI（Ruff + 离线单测 + Vue 3 构建）
 ├── CLAUDE.md                        # 项目全异步、安全底线与工程开发规范
 ├── CHANGELOG.md                     # 按时间线沉淀的迭代演进与缺陷修复日志
 ├── README.md                        # 架构说明、部署步骤、实测评测与项目复盘
@@ -82,7 +85,7 @@ mcp-memgate/
 │   ├── infra/                       # 异步 DB、Redis 锁与限流、JWT/脱敏安全工具、JSON 日志
 │   ├── models/                      # 9 张表 ORM 映射与 Pydantic v2 契约
 │   └── data/fault_manuals.json      # 8 类标准工业故障代码与维修手册
-├── tests/                           # 阶段一至阶段五及黑盒回归全链路自动化测试（30 项用例）
+├── tests/                           # 阶段一至阶段五、LLM 客户端及黑盒回归全链路测试（35 项用例）
 └── eval/
     ├── generate_cases.py            # 生成 120 条标准化评测集
     ├── cases/                       # fault_diag_60 / security_40 / memory_20
