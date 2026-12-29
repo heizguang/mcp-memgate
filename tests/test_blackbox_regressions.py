@@ -431,11 +431,35 @@ async def test_auth_login_rate_limit_429_and_audit(monkeypatch: pytest.MonkeyPat
             assert audit_row.decision == "DENY"
             assert audit_row.user_id == account
             assert (audit_row.detail_json or {}).get("limit_per_min") == 2
+
+        # 验证 /api/v1/audit 支持按 target 模糊过滤与 offset 分页查询
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            admin_login = await client.post(
+                "/api/v1/auth/login",
+                json={"tenant_id": "plant_a", "account": "u_admin_a", "password": "admin123"},
+            )
+            assert admin_login.status_code == 200
+            a_auth = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+            filtered = await client.get(
+                f"/api/v1/audit?trace_id={trace_id}&target=auth_log&offset=0&limit=10",
+                headers=a_auth,
+            )
+            assert filtered.status_code == 200
+            rows = filtered.json()
+            assert len(rows) == 1
+            assert rows[0]["target"] == "auth_login"
+
+            empty_page = await client.get(
+                f"/api/v1/audit?trace_id={trace_id}&target=auth_log&offset=1&limit=10",
+                headers=a_auth,
+            )
+            assert empty_page.status_code == 200
+            assert empty_page.json() == []
     finally:
         async with db_transaction() as session:
             await session.execute(delete(AuditLog).where(AuditLog.trace_id == trace_id))
         r = get_redis_client()
-        rl_keys = [k async for k in r.scan_iter(f"memgate:rl:plant_a:*{account}*")]
+        rl_keys = [k async for k in r.scan_iter("memgate:rl:plant_a:ip:*")]
         if rl_keys:
             await r.delete(*rl_keys)
         await close_redis()

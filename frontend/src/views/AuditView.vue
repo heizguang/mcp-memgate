@@ -24,6 +24,7 @@ const route = useRoute();
 
 const loading = ref(false);
 const traceId = ref("");
+const targetFilter = ref("");
 const decisionFilter = ref("");
 const actionFilter = ref("");
 const actionOptions = ref<Array<{ value: string; label: string }>>(FALLBACK_ACTIONS);
@@ -50,6 +51,7 @@ async function loadAudit(): Promise<void> {
   try {
     logs.value = await apiService.queryAuditLogs({
       trace_id: traceId.value.trim() || undefined,
+      target: targetFilter.value.trim() || undefined,
       decision: decisionFilter.value || undefined,
       action_type: actionFilter.value.trim() || undefined,
       limit: 100,
@@ -63,6 +65,7 @@ async function loadAudit(): Promise<void> {
 
 function resetFilters(): void {
   traceId.value = "";
+  targetFilter.value = "";
   decisionFilter.value = "";
   actionFilter.value = "";
   loadAudit();
@@ -83,6 +86,7 @@ function exportAuditJson(): void {
     tenant_id: authStore.user?.tenant_id || "",
     filters: {
       trace_id: traceId.value || null,
+      target: targetFilter.value || null,
       decision: decisionFilter.value || null,
       action_type: actionFilter.value || null,
     },
@@ -96,7 +100,62 @@ function exportAuditJson(): void {
   a.download = `mcp-memgate-audit-${Date.now()}.json`;
   a.click();
   URL.revokeObjectURL(url);
-  ElMessage.success(`已导出 ${logs.value.length} 条审计记录`);
+  ElMessage.success(`已导出 ${logs.value.length} 条审计记录（JSON）`);
+}
+
+function escapeCsvCell(val: unknown): string {
+  const str = val === null || val === undefined ? "" : String(val);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function exportAuditCsv(): void {
+  if (!logs.value.length) {
+    ElMessage.warning("当前无可导出的审计记录");
+    return;
+  }
+  const headers = [
+    "id",
+    "created_at",
+    "trace_id",
+    "tenant_id",
+    "user_id",
+    "action_type",
+    "target",
+    "decision",
+    "latency_ms",
+    "detail_json",
+  ];
+  const lines = [
+    headers.join(","),
+    ...logs.value.map((r) =>
+      [
+        r.id,
+        r.created_at,
+        r.trace_id,
+        r.tenant_id,
+        r.user_id,
+        r.action_type,
+        r.target,
+        r.decision,
+        r.latency_ms,
+        r.detail_json ? JSON.stringify(r.detail_json) : "",
+      ]
+        .map(escapeCsvCell)
+        .join(",")
+    ),
+  ];
+  // 添加 UTF-8 BOM，确保 Excel 打开中文审计报表无乱码
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `mcp-memgate-audit-${Date.now()}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+  ElMessage.success(`已导出 ${logs.value.length} 条审计记录（CSV）`);
 }
 
 function decisionTagType(decision: string): "success" | "warning" | "danger" {
@@ -129,8 +188,16 @@ onMounted(() => { loadMeta(); loadAudit(); });
           <el-input
             v-model="traceId"
             size="small"
-            style="width: 210px"
+            style="width: 190px"
             placeholder="输入 trace_id 精确回放"
+            clearable
+            @keyup.enter="loadAudit"
+          />
+          <el-input
+            v-model="targetFilter"
+            size="small"
+            style="width: 165px"
+            placeholder="目标对象(工具/接口)"
             clearable
             @keyup.enter="loadAudit"
           />
@@ -146,7 +213,7 @@ onMounted(() => { loadMeta(); loadAudit(); });
             clearable
             filterable
             allow-create
-            style="width: 205px"
+            style="width: 195px"
             @change="loadAudit"
           >
             <el-option v-for="act in actionOptions" :key="act.value" :label="act.label" :value="act.value" />
@@ -155,7 +222,11 @@ onMounted(() => { loadMeta(); loadAudit(); });
           <el-button size="small" @click="resetFilters">重置</el-button>
           <el-button size="small" type="success" plain @click="exportAuditJson">
             <el-icon style="margin-right: 4px"><Download /></el-icon>
-            导出 JSON
+            JSON
+          </el-button>
+          <el-button size="small" type="primary" plain @click="exportAuditCsv">
+            <el-icon style="margin-right: 4px"><Download /></el-icon>
+            CSV
           </el-button>
         </div>
       </div>

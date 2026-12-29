@@ -50,8 +50,10 @@ async def get_audit_meta(
 async def query_audit_logs(
     trace_id: str | None = Query(default=None, description="指定全链路 trace_id 按时间正序回放"),
     action_type: str | None = Query(default=None, description="动作类型过滤，如 TOOL_CALL / MEMORY_BLOCK_PII"),
+    target: str | None = Query(default=None, max_length=128, description="按目标对象（工具名或接口）模糊筛选"),
     decision: AuditDecision | None = Query(default=None, description="策略决策过滤：ALLOW / DENY / REQUIRE_APPROVAL"),
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=10000, description="分页偏移量"),
     user: UserContext = Depends(get_current_user),
     session: AsyncSession = Depends(db_session_dep),
 ) -> list[AuditLogOut]:
@@ -70,10 +72,16 @@ async def query_audit_logs(
                 detail=f"非法审计动作类型 '{action_type}'，合法可选值：{sorted(valid_actions)}",
             )
         stmt = stmt.where(AuditLog.action_type == normalized_action)
+    if target and target.strip():
+        stmt = stmt.where(AuditLog.target.contains(target.strip()))
     if decision is not None:
         stmt = stmt.where(AuditLog.decision == decision.value)
 
     # 指定 trace_id 时按时间正序便于完整链路回放，否则按最新倒序展示
-    stmt = stmt.order_by(asc(AuditLog.id) if trace_id else desc(AuditLog.id)).limit(limit)
+    stmt = (
+        stmt.order_by(asc(AuditLog.id) if trace_id else desc(AuditLog.id))
+        .offset(offset)
+        .limit(limit)
+    )
     rows = (await session.execute(stmt)).scalars().all()
     return [AuditLogOut.model_validate(r) for r in rows]

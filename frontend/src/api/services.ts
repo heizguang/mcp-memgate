@@ -162,8 +162,10 @@ export const apiService = {
   async queryAuditLogs(params?: {
     trace_id?: string;
     action_type?: string;
+    target?: string;
     decision?: string;
     limit?: number;
+    offset?: number;
   }): Promise<AuditLogItem[]> {
     const { data } = await http.get<AuditLogItem[]>("/api/v1/audit", { params });
     return data;
