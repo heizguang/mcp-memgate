@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app import __version__
 from app.agent.llm_client import close_llm_http_client
@@ -31,6 +32,7 @@ from app.infra.logging_conf import (
     get_logger,
     reset_log_context,
     setup_logging,
+    trace_id_var,
 )
 from app.infra.redis_client import close_redis, ping_redis
 from app.memory.mem0_adapter import close_mem0_adapter
@@ -107,6 +109,32 @@ async def trace_context_middleware(request: Request, call_next):
         reset_log_context(tokens)
 
 
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """捕获未预期的服务端异常，记录带 trace_id 的结构化日志并返回统一脱敏 JSON 响应。"""
+    trace_id = trace_id_var.get()
+    if not trace_id or trace_id == "-":
+        trace_id = request.headers.get("X-Trace-Id") or generate_trace_id()
+    logger.exception(
+        "未捕获的服务端运行异常",
+        extra={
+            "extra_fields": {
+                "path": str(request.url.path),
+                "method": request.method,
+                "error_type": type(exc).__name__,
+            }
+        },
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "服务端内部处理异常，请携带 trace_id 联系运维排查运行日志",
+            "trace_id": trace_id,
+        },
+        headers={"X-Trace-Id": trace_id},
+    )
+
+
 # 注册全部业务 API 路由
 app.include_router(auth_router)
 app.include_router(devices_router)
@@ -142,24 +170,39 @@ async def _probe_mcp_gateway() -> bool:
         return False
 
 
+async def _timed_probe(
+    coro: Awaitable[bool],
+    *,
+    timeout_seconds: float = 1.5,
+) -> tuple[bool, float, str | None]:
+    """执行带超时保护的单组件探活，返回 (是否健康, 耗时毫秒, 错误信息)。"""
+    started = time.perf_counter()
+    try:
+        ok = bool(await asyncio.wait_for(coro, timeout=timeout_seconds))
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+        return ok, elapsed_ms, None
+    except Exception as exc:  # noqa: BLE001
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+        return False, elapsed_ms, str(exc) or type(exc).__name__
+
+
 @app.get("/health", summary="系统基础健康检查")
 async def health_check() -> dict[str, object]:
-    """检查 FastAPI、MySQL 8.0、Redis 与 FastMCP 权限网关实时连通状态。"""
-    mysql_ok = False
-    redis_ok = False
+    """并发探测 MySQL 8.0、Redis 与 FastMCP 权限网关连通状态及分项响应耗时。"""
+    (mysql_ok, mysql_ms, mysql_err), (redis_ok, redis_ms, redis_err), (mcp_ok, mcp_ms, _) = (
+        await asyncio.gather(
+            _timed_probe(ping_db(), timeout_seconds=1.5),
+            _timed_probe(ping_redis(), timeout_seconds=1.5),
+            _timed_probe(_probe_mcp_gateway(), timeout_seconds=0.8),
+        )
+    )
+
     errors: dict[str, str] = {}
+    if mysql_err:
+        errors["mysql"] = mysql_err
+    if redis_err:
+        errors["redis"] = redis_err
 
-    try:
-        mysql_ok = await ping_db()
-    except Exception as exc:  # noqa: BLE001
-        errors["mysql"] = str(exc)
-
-    try:
-        redis_ok = await ping_redis()
-    except Exception as exc:  # noqa: BLE001
-        errors["redis"] = str(exc)
-
-    mcp_ok = await _probe_mcp_gateway()
     status = "ok" if (mysql_ok and redis_ok) else "degraded"
     return {
         "status": status,
@@ -169,5 +212,10 @@ async def health_check() -> dict[str, object]:
             "redis": "up" if redis_ok else "down",
         },
         "mcp_gateway": "up" if mcp_ok else "down",
+        "latencies_ms": {
+            "mysql": mysql_ms,
+            "redis": redis_ms,
+            "mcp_gateway": mcp_ms,
+        },
         "errors": errors,
     }

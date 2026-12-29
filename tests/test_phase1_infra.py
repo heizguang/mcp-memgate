@@ -193,6 +193,8 @@ async def test_mysql_seed_data_and_health_endpoint() -> None:
         body = resp.json()
         assert body["status"] == "ok"
         assert body["components"] == {"mysql": "up", "redis": "up"}
+        assert set(body["latencies_ms"].keys()) == {"mysql", "redis", "mcp_gateway"}
+        assert all(isinstance(v, (int, float)) and v >= 0 for v in body["latencies_ms"].values())
     finally:
         await close_redis()
         await close_db()
