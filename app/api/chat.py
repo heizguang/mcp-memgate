@@ -68,6 +68,8 @@ async def chat_stream(
             status_code=status.HTTP_409_CONFLICT,
             detail="当前会话正在处理上一轮请求，请稍候完成后再发送（已触发分布式防重入保护）",
         )
+    # 启动 Lua 看门狗自动续期，防止多轮 ReAct 流式推理超过默认 TTL 导致锁提前失效
+    lock.start_watchdog()
 
     loop = IndustrialAgentLoop()
 

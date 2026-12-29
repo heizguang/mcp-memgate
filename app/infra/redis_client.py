@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -12,11 +14,23 @@ from typing import Any
 from redis.asyncio import Redis
 
 from app.config import get_settings
+from app.infra.logging_conf import get_logger
+
+logger = get_logger(__name__)
 
 # Lua 脚本：仅当锁的持有 Token 匹配时才删除键，防止误删他人持有的锁
 _UNLOCK_LUA = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
     return redis.call('del', KEYS[1])
+else
+    return 0
+end
+"""
+
+# Lua 脚本：仅当锁的持有 Token 匹配时才续期 TTL，供看门狗安全延长锁有效期
+_RENEW_LOCK_LUA = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('expire', KEYS[1], tonumber(ARGV[2]))
 else
     return 0
 end
@@ -74,7 +88,7 @@ async def close_redis() -> None:
 
 
 class SessionLock:
-    """基于 Redis SET NX EX + Lua 校验释放的会话级分布式防重入锁。"""
+    """基于 Redis SET NX EX + Lua 原子续期看门狗与校验释放的会话级分布式防重入锁。"""
 
     def __init__(
         self,
@@ -88,21 +102,69 @@ class SessionLock:
         self._key = f"memgate:lock:sess:{session_id}"
         self._ttl = ttl_seconds or settings.session_lock_ttl_seconds
         self._token = uuid.uuid4().hex
+        self._watchdog_task: asyncio.Task[None] | None = None
 
     async def acquire(self) -> bool:
         """尝试获取分布式锁，成功返回 True，锁已被占用返回 False。"""
         result = await self._redis.set(self._key, self._token, nx=True, ex=self._ttl)
         return bool(result)
 
+    async def extend(self, ttl_seconds: int | None = None) -> bool:
+        """使用 Lua 原子校验 Token 后延长锁 TTL，防止误续他人持有的锁。"""
+        target_ttl = ttl_seconds or self._ttl
+        renewed = await self._redis.eval(
+            _RENEW_LOCK_LUA,
+            1,
+            self._key,
+            self._token,
+            str(target_ttl),
+        )
+        return bool(renewed)
+
+    def start_watchdog(self, interval_seconds: float | None = None) -> None:
+        """启动后台看门狗协程，按 TTL/3 周期自动续期，避免长链路推理触发锁提前过期。"""
+        if self._watchdog_task is not None and not self._watchdog_task.done():
+            return
+        interval = interval_seconds if interval_seconds is not None else max(self._ttl / 3.0, 0.5)
+        self._watchdog_task = asyncio.create_task(self._watchdog_loop(interval))
+
+    async def _watchdog_loop(self, interval_seconds: float) -> None:
+        while True:
+            await asyncio.sleep(interval_seconds)
+            try:
+                ok = await self.extend()
+                if not ok:
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "会话分布式锁看门狗续期异常",
+                    extra={"extra_fields": {"lock_key": self._key, "error": str(exc)}},
+                )
+                return
+
+    async def stop_watchdog(self) -> None:
+        """停止并回收看门狗后台续期任务，防止协程泄漏。"""
+        task = self._watchdog_task
+        self._watchdog_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
     async def release(self) -> bool:
-        """使用 Lua 原子校验 Token 后释放锁。"""
+        """先停止看门狗，再使用 Lua 原子校验 Token 释放锁。"""
+        await self.stop_watchdog()
         released = await self._redis.eval(_UNLOCK_LUA, 1, self._key, self._token)
         return bool(released)
 
     @asynccontextmanager
-    async def hold(self) -> AsyncIterator[bool]:
-        """上下文管理器：进入时尝试加锁，退出时若加锁成功则保证安全释放。"""
+    async def hold(self, *, auto_renew: bool = False) -> AsyncIterator[bool]:
+        """上下文管理器：进入时尝试加锁（可选开启看门狗续期），退出时保证安全释放。"""
         acquired = await self.acquire()
+        if acquired and auto_renew:
+            self.start_watchdog()
         try:
             yield acquired
         finally:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -139,6 +140,30 @@ async def test_redis_lock_rate_limiter_and_session_store() -> None:
         assert recent[-1]["content"] == "第24轮问题"
         await store.clear("plant_a", sess_id)
     finally:
+        await close_redis()
+
+
+async def test_session_lock_watchdog_auto_renews_and_stops_on_release() -> None:
+    """验证分布式锁看门狗在短 TTL 场景下自动续期保活，非持有者不可误续，释放时安全回收任务。"""
+    sess_id = f"pytest-wd-{uuid.uuid4().hex[:8]}"
+    lock1 = SessionLock(sess_id, ttl_seconds=2)
+    lock2 = SessionLock(sess_id, ttl_seconds=2)
+    try:
+        assert await lock1.acquire() is True
+        lock1.start_watchdog(interval_seconds=0.6)
+
+        # 超过初始 2 秒 TTL 后仍应由看门狗续期保活
+        await asyncio.sleep(2.4)
+        assert await lock2.acquire() is False
+        assert await lock2.extend() is False
+
+        assert await lock1.release() is True
+        assert lock1._watchdog_task is None
+        assert await lock2.acquire() is True
+        assert await lock2.release() is True
+    finally:
+        await lock1.release()
+        await lock2.release()
         await close_redis()
 
 
