@@ -378,10 +378,25 @@ class PolicyEngine:
         idem_key = self._resolve_idempotency_key(ctx, tool_name, args)
         idem_cache_key = f"memgate:idem:{ctx.tenant_id}:{idem_key}"
         safe_args = sanitize_args_for_audit(args)
+        execution_id = f"exec-{uuid.uuid4().hex[:16]}"
 
-        # Redis 幂等快路径：高并发重复请求优先命中 Redis 缓存直接复放，减轻 MySQL 唯一索引锁竞争
+        # Redis 原子幂等快路径（SET NX EX 抢占）：高并发重复请求同毫秒仅放行 1 个进 MySQL，
+        # 其余 49 个直接命中快路径复放，彻底消除 InnoDB 唯一索引锁竞争与 IntegrityError 回滚风暴
         redis_cli = get_redis_client()
-        cached_exec_id = await redis_cli.get(idem_cache_key)
+        redis_claimed = False
+        cached_exec_id: str | None = None
+        try:
+            claimed = await redis_cli.set(idem_cache_key, execution_id, ex=120, nx=True)
+            if claimed:
+                redis_claimed = True
+            else:
+                cached_exec_id = await redis_cli.get(idem_cache_key)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Redis 幂等快路径暂不可用，自动降级至 MySQL 唯一约束兜底",
+                extra={"extra_fields": {"error": str(exc)}},
+            )
+
         if cached_exec_id:
             await write_audit_standalone(
                 trace_id=ctx.trace_id,
@@ -409,7 +424,6 @@ class PolicyEngine:
                 "message": "命中幂等防重快路径，未重复创建任务，已返回原有执行流水号",
             }
 
-        execution_id = f"exec-{uuid.uuid4().hex[:16]}"
         elapsed = int((time.perf_counter() - start_perf) * 1000)
 
         try:
@@ -454,6 +468,8 @@ class PolicyEngine:
                     )
                 )
             if existing is None:
+                if redis_claimed:
+                    await redis_cli.delete(idem_cache_key)
                 raise
             await redis_cli.set(idem_cache_key, existing.execution_id, ex=120)
             await write_audit_standalone(
@@ -485,9 +501,26 @@ class PolicyEngine:
                 "result": existing.result_json,
                 "message": "命中幂等防重约束，未重复创建任务，已返回原有执行流水号",
             }
+        except Exception:
+            if redis_claimed:
+                try:
+                    await redis_cli.delete(idem_cache_key)
+                except Exception as del_exc:  # noqa: BLE001
+                    logger.warning(
+                        "异常回滚清理 Redis 幂等抢占键失败",
+                        extra={"extra_fields": {"error": str(del_exc)}},
+                    )
+            raise
 
-        # 写入 Redis 幂等快路径（TTL 120 秒）并投递异步队列（阶段三挂载 ARQ Worker 回调）
-        await redis_cli.set(idem_cache_key, execution_id, ex=120)
+        # 兜底确保 Redis 快路径生效（若前述 Redis 瞬断降级则补写）并投递 ARQ 异步队列
+        if not redis_claimed:
+            try:
+                await redis_cli.set(idem_cache_key, execution_id, ex=120)
+            except Exception as set_exc:  # noqa: BLE001
+                logger.warning(
+                    "补写 Redis 幂等快路径缓存失败",
+                    extra={"extra_fields": {"error": str(set_exc)}},
+                )
         enqueued = False
         if self._enqueue_callback is not None:
             await self._enqueue_callback(execution_id, tool_name, ctx.trace_id)
