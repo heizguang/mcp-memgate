@@ -16,6 +16,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
+from app.agent.llm_client import close_llm_http_client
 from app.api.approvals import router as approvals_router
 from app.api.audit import router as audit_router
 from app.api.auth import router as auth_router
@@ -56,6 +57,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await close_llm_http_client()
         await close_arq_pool()
         await close_redis()
         await close_db()
