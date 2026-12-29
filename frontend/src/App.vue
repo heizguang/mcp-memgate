@@ -65,6 +65,11 @@ async function handleUnauthorized(): Promise<void> {
   }
 }
 
+function healthTip(name: string, state?: string, ms?: number): string {
+  const statusText = state === "up" ? "正常" : "异常";
+  return typeof ms === "number" ? `${name}：${statusText}（探活耗时 ${ms} ms）` : `${name}：${statusText}`;
+}
+
 async function refreshAll(): Promise<void> {
   await Promise.all([authStore.refreshHealth(), authStore.refreshOverview()]);
 }
@@ -182,15 +187,24 @@ onUnmounted(() => {
 
         <div class="sidebar-footer">
           <div class="health-grid">
-            <span class="health-pill">
+            <span
+              class="health-pill"
+              :title="healthTip('MySQL', authStore.health.components.mysql, authStore.health.latencies_ms?.mysql)"
+            >
               <span class="dot" :class="authStore.health.components.mysql === 'up' ? 'ok' : 'bad'" />
               MySQL
             </span>
-            <span class="health-pill">
+            <span
+              class="health-pill"
+              :title="healthTip('Redis', authStore.health.components.redis, authStore.health.latencies_ms?.redis)"
+            >
               <span class="dot" :class="authStore.health.components.redis === 'up' ? 'ok' : 'bad'" />
               Redis
             </span>
-            <span class="health-pill">
+            <span
+              class="health-pill"
+              :title="healthTip('FastMCP 网关', authStore.health.mcp_gateway, authStore.health.latencies_ms?.mcp_gateway)"
+            >
               <span class="dot" :class="authStore.health.mcp_gateway === 'up' ? 'ok' : 'warn'" />
               MCP
             </span>

@@ -35,6 +35,9 @@ export async function streamChat({
   });
 
   if (!resp.ok) {
+    if (resp.status === 401) {
+      window.dispatchEvent(new CustomEvent("memgate:unauthorized"));
+    }
     let errMsg = `HTTP ${resp.status}`;
     try {
       const data = await resp.json();

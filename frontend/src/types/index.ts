@@ -20,6 +20,11 @@ export interface HealthStatus {
     redis: string;
   };
   mcp_gateway?: string;
+  latencies_ms?: {
+    mysql?: number;
+    redis?: number;
+    mcp_gateway?: number;
+  };
   errors: Record<string, string>;
 }
 
