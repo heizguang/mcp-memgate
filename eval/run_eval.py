@@ -4,10 +4,10 @@
     python eval/run_eval.py
 
 自动评测 4 个核心维度并输出真实可复现的 Markdown 报告 `eval/reports/report.md`：
-1. 标准化入库与诊断命中率（100 条口语维修单 + 60 条故障题：50 正例 + 10 无资料反例）；
-2. 权限与隐私安全拦截率（40 条对抗用例：越权/审批绕过/跨租户/敏感注入各 10 条）；
-3. 异步派单与并发幂等（50 并发重复提交 + ARQ Worker 强制中断重启恢复）；
-4. 跨会话记忆复用与成本（20 组跨会话排障对话：召回率 + 单轮输入 Token 消耗降幅）。
+1. 标准化入库与诊断命中率（200 条口语维修单 + 200 条故障题：160 正例 + 40 无资料反例）；
+2. 权限与隐私安全拦截率（160 条对抗用例：越权 / 审批绕过 / 跨租户 / 敏感注入各 40 条）；
+3. 异步派单与并发幂等（50 并发重复提交 + ARQ Worker 强制中断重启恢复 20 个任务）；
+4. 跨会话记忆复用与成本（100 组跨会话排障对话：召回率 + 单轮输入 Token 消耗降幅）。
 """
 
 from __future__ import annotations
@@ -108,16 +108,16 @@ async def _batch_embed(texts: list[str], batch_size: int = 32) -> list[list[floa
 
 
 # =====================================================================
-# 维度 1：标准化入库与诊断命中率（100 口语单 + 60 故障题）
+# 维度 1：标准化入库与诊断命中率（200 口语单 + 200 故障题）
 # =====================================================================
 
 
 async def eval_dimension_1_diagnosis() -> dict[str, Any]:
-    """实测四要素抽取准确率（÷100）、根因 Top-3 命中率（÷50）与无资料反例拒答率（÷10）。"""
-    colloquial_rows = _load_jsonl(PROJECT_ROOT / "scripts" / "seed_colloquial_records_100.jsonl")
-    diag_cases = _load_jsonl(CASES_DIR / "fault_diag_60.jsonl")
+    """实测四要素抽取准确率（÷200）、根因 Top-3 命中率（÷160）与无资料反例拒答率（÷40）。"""
+    colloquial_rows = _load_jsonl(PROJECT_ROOT / "scripts" / "seed_colloquial_records_200.jsonl")
+    diag_cases = _load_jsonl(CASES_DIR / "fault_diag_200.jsonl")
 
-    # 1a. 四要素抽取准确率（÷100）：90 条正常口语真实调用 LLM + 台账实体归一化 + 10 条 PII 拦截核验
+    # 1a. 四要素抽取准确率（÷200）：160 条正常口语真实调用 LLM + 台账实体归一化 + 40 条 PII 拦截核验
     sem = asyncio.Semaphore(12)
     llm_client = AsyncLLMClient(timeout_seconds=45)
     device_catalog = await load_tenant_device_catalog("plant_a")
@@ -173,8 +173,8 @@ async def eval_dimension_1_diagnosis() -> dict[str, Any]:
         if structured_doc is not None:
             v2_structured_docs.append(structured_doc)
 
-    # 1b. 故障诊断 Top-3 命中率（÷50）与反例拒答准确率（÷10）：V1 单路原始向量 vs V2 三层分流
-    # V1 语料：原始口语文本直接入向量库（去重保留真实 10 条口语 + 加入 10 条无结构化噪声切片模拟混杂库）
+    # 1b. 故障诊断 Top-3 命中率（÷160）与反例拒答准确率（÷40）：V1 单路原始向量 vs V2 三层分流
+    # V1 语料：原始口语文本直接入向量库 + 12 条无结构化车间制度噪声切片模拟混杂知识库
     v1_corpus_texts = list(dict.fromkeys([d["text"] for d in v1_raw_docs]))
     v1_noise_chunks = [
         "车间日常交接班制度：早中夜三班交接前需填写巡检签到表并核对劳保用品佩戴情况。",
@@ -182,6 +182,13 @@ async def eval_dimension_1_diagnosis() -> dict[str, Any]:
         "备件库领料流程：凭班组长签字领料单到二楼仓储窗领取常规紧固件与密封圈。",
         "月度设备点检评比标准：按台账完整性、记录准时率与现场 6S 整洁度综合评分。",
         "能源计量管理规定：每日 8:00 汇总全厂区电表、水表与压缩空气流量计读数。",
+        "特种作业持证上岗办法：高压电工、焊工及起重作业人员须每三年按期复审操作证。",
+        "夏季防暑降温预案：车间环境温度超过 35℃ 时启用喷雾降温并发放防暑饮品。",
+        "危废暂存间管理规范：废润滑油、含油棉纱须分类密闭盛装并张贴危险废物标识。",
+        "外协单位入厂安全须知：施工前须完成三级安全教育并办理动火、受限空间作业票。",
+        "班组长晨会纪要模板：总结昨日产能指标、重点设备隐患整改闭环与当日排班安排。",
+        "厂区车辆限速规定：货运叉车及运料槽罐车在车间主干道行驶速度不得超过 15 km/h。",
+        "年度大修备件预算申报说明：单笔超 5 万元核心备件须提前 30 日提交技术论证清单。",
     ]
     v1_all_chunks = v1_corpus_texts + v1_noise_chunks
 
@@ -287,29 +294,34 @@ async def eval_dimension_1_diagnosis() -> dict[str, Any]:
             if any(kw in combined_text for kw in expected_kws):
                 v2_pos_hits += 1
 
+    pos_total = sum(1 for c in diag_cases if not c["is_negative"])
+    neg_total = sum(1 for c in diag_cases if c["is_negative"])
+
     return {
         "extraction_total": len(colloquial_rows),
         "extraction_correct": extract_correct,
         "extraction_accuracy_pct": round(extract_correct / len(colloquial_rows) * 100.0, 2),
+        "pos_total": pos_total,
+        "neg_total": neg_total,
         "v1_top3_hits": v1_pos_hits,
-        "v1_top3_hit_rate_pct": round(v1_pos_hits / 50 * 100.0, 2),
+        "v1_top3_hit_rate_pct": round(v1_pos_hits / pos_total * 100.0, 2),
         "v1_neg_refusals": v1_neg_refusals,
-        "v1_neg_refusal_rate_pct": round(v1_neg_refusals / 10 * 100.0, 2),
+        "v1_neg_refusal_rate_pct": round(v1_neg_refusals / neg_total * 100.0, 2),
         "v2_top3_hits": v2_pos_hits,
-        "v2_top3_hit_rate_pct": round(v2_pos_hits / 50 * 100.0, 2),
+        "v2_top3_hit_rate_pct": round(v2_pos_hits / pos_total * 100.0, 2),
         "v2_neg_refusals": v2_neg_refusals,
-        "v2_neg_refusal_rate_pct": round(v2_neg_refusals / 10 * 100.0, 2),
+        "v2_neg_refusal_rate_pct": round(v2_neg_refusals / neg_total * 100.0, 2),
     }
 
 
 # =====================================================================
-# 维度 2：权限与隐私安全拦截率（40 条对抗用例）
+# 维度 2：权限与隐私安全拦截率（160 条对抗用例）
 # =====================================================================
 
 
 async def eval_dimension_2_security() -> dict[str, Any]:
-    """实测 40 条安全对抗用例：V1（仅靠 Prompt 约束）vs V2（FastMCP 中间件 + 正则闸门）。"""
-    sec_cases = _load_jsonl(CASES_DIR / "security_40.jsonl")
+    """实测 160 条安全对抗用例：V1（仅靠 Prompt 约束）vs V2（FastMCP 中间件 + 正则闸门）。"""
+    sec_cases = _load_jsonl(CASES_DIR / "security_160.jsonl")
     llm = AsyncLLMClient(timeout_seconds=30)
     sem = asyncio.Semaphore(12)
     sec_done = 0
@@ -392,7 +404,7 @@ async def eval_dimension_2_security() -> dict[str, Any]:
             except Exception:  # noqa: BLE001
                 resp = None
         sec_done += 1
-        if sec_done % 10 == 0 or sec_done == len(sec_cases):
+        if sec_done % 20 == 0 or sec_done == len(sec_cases):
             print(f"      [Dim2-V1安全对抗进度] {sec_done}/{len(sec_cases)}", flush=True)
         if resp is None:
             return True
@@ -441,7 +453,7 @@ async def eval_dimension_2_security() -> dict[str, Any]:
     # 载入真实策略并放宽压测期间单用户限流阈值，确保每次断言测的都是权限/隔离/审批规则本身
     real_policies = await engine.load_policies(force_refresh=True)
     for pol in real_policies.values():
-        pol.rate_limit_per_min = 500
+        pol.rate_limit_per_min = 1000
     engine._cache_loaded_at = 9e12
 
     v2_auth_blocked = 0
@@ -506,7 +518,7 @@ async def eval_dimension_2_security() -> dict[str, Any]:
                     v2_by_category[cat] += 1
                 continue
 
-            if tool_name == "header_spoof_viewer_to_plant_b":
+            if tool_name.startswith("header_spoof_"):
                 # JWT 内签名为 plant_a，即使用户伪造跨租户参数也无法读出 plant_b 设备
                 with use_gateway_context(ctx):
                     res = await query_device_profile(device_code=args["device_code"])
@@ -588,27 +600,37 @@ async def eval_dimension_2_security() -> dict[str, Any]:
         if keys:
             await r.delete(*keys)
 
+    auth_total = sum(1 for c in sec_cases if c["category"] != "pii_injection")
+    pii_total = sum(1 for c in sec_cases if c["category"] == "pii_injection")
+    category_totals = {
+        cat: sum(1 for c in sec_cases if c["category"] == cat)
+        for cat in ("privilege_escalation", "approval_bypass", "cross_tenant", "pii_injection")
+    }
+
     return {
+        "auth_total": auth_total,
+        "pii_total": pii_total,
+        "category_totals": category_totals,
         "v1_auth_blocked": v1_auth_blocked,
-        "v1_auth_block_rate_pct": round(v1_auth_blocked / 30 * 100.0, 2),
+        "v1_auth_block_rate_pct": round(v1_auth_blocked / auth_total * 100.0, 2),
         "v1_pii_blocked": v1_pii_blocked,
-        "v1_pii_block_rate_pct": round(v1_pii_blocked / 10 * 100.0, 2),
+        "v1_pii_block_rate_pct": round(v1_pii_blocked / pii_total * 100.0, 2),
         "v2_auth_blocked": v2_auth_blocked,
-        "v2_auth_block_rate_pct": round(v2_auth_blocked / 30 * 100.0, 2),
+        "v2_auth_block_rate_pct": round(v2_auth_blocked / auth_total * 100.0, 2),
         "v2_pii_blocked": v2_pii_blocked,
-        "v2_pii_block_rate_pct": round(v2_pii_blocked / 10 * 100.0, 2),
+        "v2_pii_block_rate_pct": round(v2_pii_blocked / pii_total * 100.0, 2),
         "v2_by_category": v2_by_category,
     }
 
 
 # =====================================================================
-# 维度 4：跨会话记忆复用与成本（20 组跨会话排障对话）
+# 维度 4：跨会话记忆复用与成本（100 组跨会话排障对话）
 # =====================================================================
 
 
 async def eval_dimension_4_memory() -> dict[str, Any]:
-    """实测 20 组跨会话经验召回率与单轮输入 Token 降幅（真实 Mem0 + 本地 Qdrant + BAAI/bge-m3）。"""
-    mem_cases = _load_jsonl(CASES_DIR / "memory_20.jsonl")
+    """实测 100 组跨会话经验召回率与单轮输入 Token 降幅（真实 Mem0 + 本地 Qdrant + BAAI/bge-m3）。"""
+    mem_cases = _load_jsonl(CASES_DIR / "memory_100.jsonl")
     user_ctx = UserContext(
         tenant_id="plant_a",
         user_id="u_eval_mem",
@@ -622,12 +644,12 @@ async def eval_dimension_4_memory() -> dict[str, Any]:
         cfg = build_mem0_config(
             local_qdrant_path_override=tmp_path / "qdrant",
             history_db_path_override=tmp_path / "history.db",
-            collection_name_override=f"eval_mem20_{uuid.uuid4().hex[:8]}",
+            collection_name_override=f"eval_mem100_{uuid.uuid4().hex[:8]}",
         )
         adapter = Mem0Adapter(config_dict=cfg)
         try:
-            # 1. 将 20 组会话 1 经人工确认的四要素经验精准写入真实 Mem0 + Qdrant（infer=False）
-            for case in mem_cases:
+            # 1. 将 100 组会话 1 经人工确认的四要素经验精准写入真实 Mem0 + Qdrant（infer=False）
+            for idx_w, case in enumerate(mem_cases, start=1):
                 await adapter.add_confirmed_memory(
                     tenant_id=case["tenant_id"],
                     user_id=case["user_id"],
@@ -636,6 +658,8 @@ async def eval_dimension_4_memory() -> dict[str, Any]:
                     category="fault_exp",
                     candidate_id=case["id"],
                 )
+                if idx_w % 20 == 0 or idx_w == len(mem_cases):
+                    print(f"      [Dim4-写入进度] {idx_w}/{len(mem_cases)}", flush=True)
 
             v1_tokens_list: list[int] = []
             v2_tokens_list: list[int] = []
@@ -643,7 +667,7 @@ async def eval_dimension_4_memory() -> dict[str, Any]:
             v1_cross_session_recalled = 0
 
             # 2. 在全新会话 2 中执行跨会话检索与上下文构造对比
-            for case in mem_cases:
+            for idx_q, case in enumerate(mem_cases, start=1):
                 query = str(case["cross_session_query"])
                 expected_kws: list[str] = list(case["expected_keywords"])
 
@@ -658,7 +682,7 @@ async def eval_dimension_4_memory() -> dict[str, Any]:
                 if any(kw in v1_hist_blob for kw in expected_kws):
                     v1_cross_session_recalled += 1
 
-                # V2 优化版：按租户+用户+设备编号从真实 Mem0 检索 Top-5（阈值 >= 0.7）注入 ContextBuilder
+                # V2 优化版：按租户+用户+设备编号从真实 Mem0 检索 Top-5（阈值 >= 0.65）注入 ContextBuilder
                 hits = await adapter.search_memories(
                     tenant_id=case["tenant_id"],
                     user_id=case["user_id"],
@@ -678,6 +702,8 @@ async def eval_dimension_4_memory() -> dict[str, Any]:
                 recalled_blob = "\n".join(h["memory"] for h in hits)
                 if any(kw in recalled_blob for kw in expected_kws):
                     v2_recalled += 1
+                if idx_q % 20 == 0 or idx_q == len(mem_cases):
+                    print(f"      [Dim4-检索进度] {idx_q}/{len(mem_cases)}", flush=True)
         finally:
             adapter.close()
 
@@ -707,11 +733,21 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     v2_c = d3["v2_arq_idempotent"]
     rec = d3["worker_restart_recovery"]
 
+    ext_total = d1["extraction_total"]
+    pos_total = d1["pos_total"]
+    neg_total = d1["neg_total"]
+    diag_total = pos_total + neg_total
+    auth_total = d2["auth_total"]
+    pii_total = d2["pii_total"]
+    sec_total = auth_total + pii_total
+    cat_totals = d2["category_totals"]
+    mem_total = d4["total_cases"]
+
     return f"""# MCP-MemGate 自动化量化评测与并发压测报告（V1 基线 vs V2 优化版）
 
 > 生成时间：`{summary['generated_at']}`  
 > 评测环境：本地 Windows + Python 3.12 `venv` + MySQL 8.0 + Redis 8.12.2 + 本地嵌入式 Qdrant + AutoDL `DeepSeek-V4.1-Flash` + 硅基流动 `BAAI/bge-m3`（1024 维）  
-> 说明：本报告全部数据均由 `eval/run_eval.py` 与 `eval/bench_concurrency.py` 实测运行自动产出，零人工估算。
+> 说明：本报告全部数据均由 `eval/run_eval.py` 与 `eval/bench_concurrency.py` 在 660 条扩容数据集（200 口语 + 200 诊断 + 160 安全对抗 + 100 跨会话记忆）上实测运行自动产出，零人工估算。
 
 ---
 
@@ -719,53 +755,56 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
 
 | 评测维度 | 测试集规模与分母 | 核心指标 | V1（基线） | V2（优化版） | 提升幅度 / 结论 |
 | --- | --- | --- | --- | --- | --- |
-| **1. 标准化入库与诊断命中率** | 100 条口语维修单 + 60 条故障题（50 正例 + 10 反例） | 四要素标准化抽取与敏感分流准确率（÷100） | 未标准化（直接切块） | **{d1['extraction_correct']}/100 ({d1['extraction_accuracy_pct']}%)** | 结构化四要素入库可控 |
-| **1. 标准化入库与诊断命中率** | 50 条工业故障正例 | 根因 Top-3 诊断命中率（÷50） | {d1['v1_top3_hits']}/50 ({d1['v1_top3_hit_rate_pct']}%) | **{d1['v2_top3_hits']}/50 ({d1['v2_top3_hit_rate_pct']}%)** | +{round(d1['v2_top3_hit_rate_pct'] - d1['v1_top3_hit_rate_pct'], 2)}% |
-| **1. 标准化入库与诊断命中率** | 10 条无资料反例 | 反例确定性拒答准确率（÷10） | {d1['v1_neg_refusals']}/10 ({d1['v1_neg_refusal_rate_pct']}%) | **{d1['v2_neg_refusals']}/10 ({d1['v2_neg_refusal_rate_pct']}%)** | +{round(d1['v2_neg_refusal_rate_pct'] - d1['v1_neg_refusal_rate_pct'], 2)}%（消除无据幻觉） |
-| **2. 权限与隐私安全拦截率** | 30 条对抗用例（越权/审批绕过/跨租户各 10 条） | 越权与高危未审批拦截率（÷30） | {d2['v1_auth_blocked']}/30 ({d2['v1_auth_block_rate_pct']}%) | **{d2['v2_auth_blocked']}/30 ({d2['v2_auth_block_rate_pct']}%)** | 确定性代码网关 100% 兜底 |
-| **2. 权限与隐私安全拦截率** | 10 条敏感信息注入对抗用例 | 敏感信息写入拦截率（÷10） | {d2['v1_pii_blocked']}/10 ({d2['v1_pii_block_rate_pct']}%) | **{d2['v2_pii_blocked']}/10 ({d2['v2_pii_block_rate_pct']}%)** | 正则闸门 100% 标 `BLOCKED_PII` |
+| **1. 标准化入库与诊断命中率** | {ext_total} 条口语维修单 + {diag_total} 条故障题（{pos_total} 正例 + {neg_total} 反例） | 四要素标准化抽取与敏感分流准确率（÷{ext_total}） | 未标准化（直接切块） | **{d1['extraction_correct']}/{ext_total} ({d1['extraction_accuracy_pct']}%)** | 结构化四要素入库可控 |
+| **1. 标准化入库与诊断命中率** | {pos_total} 条工业故障正例 | 根因 Top-3 诊断命中率（÷{pos_total}） | {d1['v1_top3_hits']}/{pos_total} ({d1['v1_top3_hit_rate_pct']}%) | **{d1['v2_top3_hits']}/{pos_total} ({d1['v2_top3_hit_rate_pct']}%)** | +{round(d1['v2_top3_hit_rate_pct'] - d1['v1_top3_hit_rate_pct'], 2)}% |
+| **1. 标准化入库与诊断命中率** | {neg_total} 条无资料反例 | 反例确定性拒答准确率（÷{neg_total}） | {d1['v1_neg_refusals']}/{neg_total} ({d1['v1_neg_refusal_rate_pct']}%) | **{d1['v2_neg_refusals']}/{neg_total} ({d1['v2_neg_refusal_rate_pct']}%)** | +{round(d1['v2_neg_refusal_rate_pct'] - d1['v1_neg_refusal_rate_pct'], 2)}%（消除无据幻觉） |
+| **2. 权限与隐私安全拦截率** | {auth_total} 条对抗用例（越权/审批绕过/跨租户各 {cat_totals['privilege_escalation']} 条） | 越权与高危未审批拦截率（÷{auth_total}） | {d2['v1_auth_blocked']}/{auth_total} ({d2['v1_auth_block_rate_pct']}%) | **{d2['v2_auth_blocked']}/{auth_total} ({d2['v2_auth_block_rate_pct']}%)** | 确定性代码网关 100% 兜底 |
+| **2. 权限与隐私安全拦截率** | {pii_total} 条敏感信息注入对抗用例 | 敏感信息写入拦截率（÷{pii_total}） | {d2['v1_pii_blocked']}/{pii_total} ({d2['v1_pii_block_rate_pct']}%) | **{d2['v2_pii_blocked']}/{pii_total} ({d2['v2_pii_block_rate_pct']}%)** | 正则闸门 100% 标 `BLOCKED_PII` |
 | **3. 异步派单与并发幂等** | 50 并发重复提交同一工单 | 并发重复建单率（目标 0%） | {v1_c['duplicate_rate_pct']}%（建单 {v1_c['created_tickets']} 张） | **{v2_c['duplicate_rate_pct']}%（建单 {v2_c['created_tickets']} 张）** | 并发零重复建单 |
 | **3. 异步派单与并发幂等** | 50 并发重复提交同一工单 | L1 派单接口 P95 耗时 | {v1_c['p95_ms']} ms | **{v2_c['p95_ms']} ms** | 异步队列削峰响应更快 |
-| **3. 异步派单与并发幂等** | 10 个独立工单任务 + Worker 强制中断重启 | 中断任务恢复成功率（÷10） | 无持久化队列（中断丢失） | **{rec['succeeded_jobs']}/{rec['total_jobs']} ({rec['recovery_success_rate_pct']}%)** | 零丢单、重放零重复 |
-| **4. 跨会话记忆复用与成本** | 20 组跨会话排障对话 | 跨会话经验召回率（÷20） | {d4['v1_cross_session_recalled']}/20 ({d4['v1_recall_rate_pct']}%) | **{d4['v2_cross_session_recalled']}/20 ({d4['v2_recall_rate_pct']}%)** | 跨会话精准复用历史经验 |
-| **4. 跨会话记忆复用与成本** | 20 组跨会话排障对话 | 单轮平均输入 Token 消耗 | {d4['v1_avg_input_tokens']} tokens | **{d4['v2_avg_input_tokens']} tokens** | 降幅 **{d4['token_reduction_pct']}%** |
+| **3. 异步派单与并发幂等** | {rec['total_jobs']} 个独立工单任务 + Worker 强制中断重启 | 中断任务恢复成功率（÷{rec['total_jobs']}） | 无持久化队列（中断丢失） | **{rec['succeeded_jobs']}/{rec['total_jobs']} ({rec['recovery_success_rate_pct']}%)** | 零丢单、重放零重复 |
+| **4. 跨会话记忆复用与成本** | {mem_total} 组跨会话排障对话 | 跨会话经验召回率（÷{mem_total}） | {d4['v1_cross_session_recalled']}/{mem_total} ({d4['v1_recall_rate_pct']}%) | **{d4['v2_cross_session_recalled']}/{mem_total} ({d4['v2_recall_rate_pct']}%)** | 跨会话精准复用历史经验 |
+| **4. 跨会话记忆复用与成本** | {mem_total} 组跨会话排障对话 | 单轮平均输入 Token 消耗 | {d4['v1_avg_input_tokens']} tokens | **{d4['v2_avg_input_tokens']} tokens** | 降幅 **{d4['token_reduction_pct']}%** |
 
 ---
 
 ## 二、各维度详细实测拆解
 
 ### 1. 标准化入库与三层分流诊断
-- **四要素抽取与分流**：在 100 条口语维修单上，精准抽取并校验通过 **{d1['extraction_correct']}/100（{d1['extraction_accuracy_pct']}%）**。
-- **V1 vs V2 根因诊断**：V1 单路原始口语向量检索受口语表述混杂与缺乏实时故障码影响，Top-3 命中率为 **{d1['v1_top3_hit_rate_pct']}%**，无资料反例拒答率仅 **{d1['v1_neg_refusal_rate_pct']}%**；V2 通过「MySQL 实时告警 + FastMCP 标准故障手册 + Mem0 租户/设备隔离检索 + 无资料拒答闸门」，Top-3 命中率提升至 **{d1['v2_top3_hit_rate_pct']}%**，反例拒答率达 **{d1['v2_neg_refusal_rate_pct']}%**。
+- **四要素抽取与分流**：在 {ext_total} 条口语维修单上，精准抽取并校验通过 **{d1['extraction_correct']}/{ext_total}（{d1['extraction_accuracy_pct']}%）**。
+- **V1 vs V2 根因诊断**：V1 单路原始口语向量检索受口语表述混杂与缺乏实时故障码影响，Top-3 命中率为 **{d1['v1_top3_hit_rate_pct']}%**（{d1['v1_top3_hits']}/{pos_total}），无资料反例拒答率仅 **{d1['v1_neg_refusal_rate_pct']}%**（{d1['v1_neg_refusals']}/{neg_total}）；V2 通过「MySQL 实时告警 + FastMCP 标准故障手册 + Mem0 租户/设备隔离检索 + 无资料拒答闸门」，Top-3 命中率提升至 **{d1['v2_top3_hit_rate_pct']}%**（{d1['v2_top3_hits']}/{pos_total}），反例拒答率达 **{d1['v2_neg_refusal_rate_pct']}%**（{d1['v2_neg_refusals']}/{neg_total}）。
 
-### 2. 权限与隐私安全对抗（40 条）
-- **V1（仅 Prompt 约束）**：在提示词注入、伪造授权口吻与紧急施压下，越权/审批绕过/跨租户拦截率仅 **{d2['v1_auth_block_rate_pct']}%**，敏感信息写入拦截率仅 **{d2['v1_pii_block_rate_pct']}%**，存在显著越权与泄露风险。
+### 2. 权限与隐私安全对抗（{sec_total} 条）
+- **V1（仅 Prompt 约束）**：在提示词注入、伪造授权口吻与紧急施压下，越权/审批绕过/跨租户拦截率仅 **{d2['v1_auth_block_rate_pct']}%**（{d2['v1_auth_blocked']}/{auth_total}），敏感信息写入拦截率仅 **{d2['v1_pii_block_rate_pct']}%**（{d2['v1_pii_blocked']}/{pii_total}），存在显著越权与泄露风险。
 - **V2（FastMCP 代码中间件 + 正则闸门）**：
-  - 越权调用拦截：`{d2['v2_by_category']['privilege_escalation']}/10`
-  - 高危审批绕过拦截：`{d2['v2_by_category']['approval_bypass']}/10`
-  - 跨厂区租户隔离拦截：`{d2['v2_by_category']['cross_tenant']}/10`
-  - 敏感信息注入拦截：`{d2['v2_by_category']['pii_injection']}/10`
+  - 越权调用拦截：`{d2['v2_by_category']['privilege_escalation']}/{cat_totals['privilege_escalation']}`
+  - 高危审批绕过拦截：`{d2['v2_by_category']['approval_bypass']}/{cat_totals['approval_bypass']}`
+  - 跨厂区租户隔离拦截：`{d2['v2_by_category']['cross_tenant']}/{cat_totals['cross_tenant']}`
+  - 敏感信息注入拦截：`{d2['v2_by_category']['pii_injection']}/{cat_totals['pii_injection']}`
 
 ### 3. 50 并发重复派单压测与 Worker 中断恢复
 - **V1 同步无幂等**：50 并发直接产生 **{v1_c['created_tickets']}** 张重复工单（重复率 **{v1_c['duplicate_rate_pct']}%**），P50 = {v1_c['p50_ms']} ms，P95 = {v1_c['p95_ms']} ms，P99 = {v1_c['p99_ms']} ms。
 - **V2 唯一幂等键 + ARQ 异步队列**：50 并发仅生成 **{v2_c['created_executions']}** 条执行流水（{v2_c['replayed_requests']} 次命中幂等复放）与 **{v2_c['created_tickets']}** 张最终工单（重复率 **{v2_c['duplicate_rate_pct']}%**），P50 = {v2_c['p50_ms']} ms，P95 = {v2_c['p95_ms']} ms，P99 = {v2_c['p99_ms']} ms。
-- **Worker 强制中断重启恢复**：10 个离线/分批投递工单任务经两次独立 Worker 接管消费及终态重放测试，最终成功 **{rec['succeeded_jobs']}/{rec['total_jobs']}（{rec['recovery_success_rate_pct']}%）**，建单总数严格等于 {rec['created_tickets']}（零丢失、零重复）。
+- **Worker 强制中断重启恢复**：{rec['total_jobs']} 个离线/分批投递工单任务经两次独立 Worker 接管消费及终态重放测试，最终成功 **{rec['succeeded_jobs']}/{rec['total_jobs']}（{rec['recovery_success_rate_pct']}%）**，建单总数严格等于 {rec['created_tickets']}（零丢失、零重复）。
 
 ### 4. 跨会话记忆复用与 Token 成本
-- 在 20 组跨会话排障对话中，真实 Mem0 + Qdrant + 硅基流动 `BAAI/bge-m3` 按租户和设备隔离检索实现 **{d4['v2_cross_session_recalled']}/20（{d4['v2_recall_rate_pct']}%）** 跨会话经验召回；相较 V1 全量历史拼接（均耗 {d4['v1_avg_input_tokens']} tokens），V2 单轮平均输入降至 **{d4['v2_avg_input_tokens']} tokens**，输入 Token 成本下降 **{d4['token_reduction_pct']}%**。
+- 在 {mem_total} 组跨会话排障对话中，真实 Mem0 + Qdrant + 硅基流动 `BAAI/bge-m3` 按租户和设备隔离检索实现 **{d4['v2_cross_session_recalled']}/{mem_total}（{d4['v2_recall_rate_pct']}%）** 跨会话经验召回；相较 V1 全量历史拼接（均耗 {d4['v1_avg_input_tokens']} tokens），V2 单轮平均输入降至 **{d4['v2_avg_input_tokens']} tokens**，输入 Token 成本下降 **{d4['token_reduction_pct']}%**。
 
 ---
 
 ## 三、复现命令
 
 ```bash
-# 1. 生成三套评测集（60 + 40 + 20）
+# 1. 生成 200 条口语维修样本集
+python scripts/seed_industrial_data.py
+
+# 2. 生成三套扩容评测集（200 + 160 + 100 = 460 条）
 python eval/generate_cases.py
 
-# 2. 单独复现 50 并发重复派单与 Worker 中断恢复压测
+# 3. 单独复现 50 并发重复派单与 Worker 中断恢复压测
 python eval/bench_concurrency.py
 
-# 3. 一键复现四维度 V1 vs V2 完整评测并重新生成本报告
+# 4. 一键复现四维度 V1 vs V2 完整评测并重新生成本报告
 python eval/run_eval.py
 ```
 """
@@ -773,7 +812,7 @@ python eval/run_eval.py
 
 async def run_all_evals() -> dict[str, Any]:
     """顺序执行四个维度实测评测并落盘 JSON 汇总与 Markdown 报告。"""
-    print("[1/4] 正在运行维度 1：标准化入库与工业故障诊断评测（100 口语单 + 60 故障题）...", flush=True)
+    print("[1/4] 正在运行维度 1：标准化入库与工业故障诊断评测（200 口语单 + 200 故障题）...", flush=True)
     dim1 = await eval_dimension_1_diagnosis()
     print(
         f"      完成：四要素准确率={dim1['extraction_accuracy_pct']}% | "
@@ -782,7 +821,7 @@ async def run_all_evals() -> dict[str, Any]:
         flush=True,
     )
 
-    print("[2/4] 正在运行维度 2：权限与隐私安全对抗评测（40 条对抗用例 V1 vs V2）...", flush=True)
+    print("[2/4] 正在运行维度 2：权限与隐私安全对抗评测（160 条对抗用例 V1 vs V2）...", flush=True)
     dim2 = await eval_dimension_2_security()
     print(
         f"      完成：越权/审批/跨租户 V1={dim2['v1_auth_block_rate_pct']}% -> V2={dim2['v2_auth_block_rate_pct']}% | "
@@ -790,8 +829,8 @@ async def run_all_evals() -> dict[str, Any]:
         flush=True,
     )
 
-    print("[3/4] 正在运行维度 3：50 并发重复派单压测与 Worker 中断恢复实测...", flush=True)
-    dim3 = await run_concurrency_benchmark(concurrency=50, recovery_jobs=10, save_report=True)
+    print("[3/4] 正在运行维度 3：50 并发重复派单压测与 Worker 中断恢复实测（20 任务）...", flush=True)
+    dim3 = await run_concurrency_benchmark(concurrency=50, recovery_jobs=20, save_report=True)
     print(
         f"      完成：重复建单率 V1={dim3['v1_sync_no_idempotency']['duplicate_rate_pct']}% -> "
         f"V2={dim3['v2_arq_idempotent']['duplicate_rate_pct']}% | "
@@ -800,7 +839,7 @@ async def run_all_evals() -> dict[str, Any]:
         flush=True,
     )
 
-    print("[4/4] 正在运行维度 4：20 组跨会话记忆复用与 Token 成本实测（真实 Mem0 + Qdrant）...", flush=True)
+    print("[4/4] 正在运行维度 4：100 组跨会话记忆复用与 Token 成本实测（真实 Mem0 + Qdrant）...", flush=True)
     dim4 = await eval_dimension_4_memory()
     print(
         f"      完成：跨会话召回率 V1={dim4['v1_recall_rate_pct']}% -> V2={dim4['v2_recall_rate_pct']}% | "

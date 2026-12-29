@@ -35,7 +35,7 @@ jobs:
       - name: 执行离线核心单元测试
         run: |
           pytest -v -m "not live" tests/ \
-            -k "test_llm or test_chat_completion or test_stream_chat_completion or orm_contains or json_log or settings_mysql or generate_colloquial or password_hash or pii_filter_on_100 or context_builder or eval_datasets or p0_2_pii_variants or p1_6_manual or p1_11_prompt"
+            -k "test_llm or test_chat_completion or test_stream_chat_completion or orm_contains or json_log or settings_mysql or generate_colloquial or password_hash or pii_filter_on_200 or context_builder or eval_datasets or p0_2_pii_variants or p1_6_manual or p1_11_prompt"
 
   frontend-build:
     name: 前端 TypeScript 校验与生产构建

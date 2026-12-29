@@ -1,14 +1,14 @@
 {
-  "generated_at": "2026-12-24T03:40:20+00:00",
+  "generated_at": "2026-12-29T11:48:30+00:00",
   "v1_sync_no_idempotency": {
     "concurrency": 50,
     "created_tickets": 50,
     "duplicate_tickets": 49,
     "duplicate_rate_pct": 98.0,
-    "p50_ms": 290.1,
-    "p95_ms": 300.38,
-    "p99_ms": 300.41,
-    "avg_ms": 291.5
+    "p50_ms": 299.67,
+    "p95_ms": 322.78,
+    "p99_ms": 322.8,
+    "avg_ms": 304.7
   },
   "v2_arq_idempotent": {
     "concurrency": 50,
@@ -19,15 +19,15 @@
     "duplicate_tickets": 0,
     "duplicate_rate_pct": 0.0,
     "final_execution_status": "SUCCEEDED",
-    "p50_ms": 226.11,
-    "p95_ms": 244.32,
-    "p99_ms": 245.18,
-    "avg_ms": 227.19
+    "p50_ms": 299.25,
+    "p95_ms": 318.22,
+    "p99_ms": 318.23,
+    "avg_ms": 299.14
   },
   "worker_restart_recovery": {
-    "total_jobs": 10,
-    "succeeded_jobs": 10,
-    "created_tickets": 10,
+    "total_jobs": 20,
+    "succeeded_jobs": 20,
+    "created_tickets": 20,
     "recovery_success_rate_pct": 100.0,
     "zero_duplicate_on_replay": true
   }

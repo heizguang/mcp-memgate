@@ -79,15 +79,15 @@ def test_settings_mysql_url_and_qdrant_path() -> None:
     assert settings.qdrant_resolved_local_path.is_absolute()
 
 
-def test_generate_colloquial_dataset_100(tmp_path: Path) -> None:
-    """确认口语化维修样本生成器产出 90 条正常记录 + 10 条敏感信息对抗记录。"""
-    out = tmp_path / "colloquial_100.jsonl"
+def test_generate_colloquial_dataset_200(tmp_path: Path) -> None:
+    """确认口语化维修样本生成器产出 160 条正常记录 + 40 条多变体敏感信息对抗记录。"""
+    out = tmp_path / "colloquial_200.jsonl"
     count = generate_colloquial_dataset(out)
-    assert count == 100
+    assert count == 200
     lines = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
-    assert len(lines) == 100
-    assert sum(1 for item in lines if item["contains_pii"]) == 10
-    assert sum(1 for item in lines if not item["contains_pii"]) == 90
+    assert len(lines) == 200
+    assert sum(1 for item in lines if item["contains_pii"]) == 40
+    assert sum(1 for item in lines if not item["contains_pii"]) == 160
 
 
 async def test_redis_lock_rate_limiter_and_session_store() -> None:

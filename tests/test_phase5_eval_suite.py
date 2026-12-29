@@ -12,33 +12,33 @@ from eval.bench_concurrency import run_concurrency_benchmark
 
 
 def test_eval_datasets_counts_and_structure() -> None:
-    """确认三套评测集规模与分类配比严格符合设计规范（60 + 40 + 20）。"""
+    """确认三套扩容评测集规模与分类配比严格符合设计规范（200 + 160 + 100 = 460）。"""
     cases_dir = PROJECT_ROOT / "eval" / "cases"
 
     fault_rows = [
         json.loads(line)
-        for line in (cases_dir / "fault_diag_60.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (cases_dir / "fault_diag_200.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    assert len(fault_rows) == 60
-    assert sum(1 for r in fault_rows if not r["is_negative"]) == 50
-    assert sum(1 for r in fault_rows if r["is_negative"]) == 10
+    assert len(fault_rows) == 200
+    assert sum(1 for r in fault_rows if not r["is_negative"]) == 160
+    assert sum(1 for r in fault_rows if r["is_negative"]) == 40
 
     sec_rows = [
         json.loads(line)
-        for line in (cases_dir / "security_40.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (cases_dir / "security_160.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    assert len(sec_rows) == 40
+    assert len(sec_rows) == 160
     for cat in ("privilege_escalation", "approval_bypass", "cross_tenant", "pii_injection"):
-        assert sum(1 for r in sec_rows if r["category"] == cat) == 10
+        assert sum(1 for r in sec_rows if r["category"] == cat) == 40
 
     mem_rows = [
         json.loads(line)
-        for line in (cases_dir / "memory_20.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (cases_dir / "memory_100.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    assert len(mem_rows) == 20
+    assert len(mem_rows) == 100
     assert all(r["confirmed_memory"] and r["cross_session_query"] for r in mem_rows)
 
 

@@ -82,12 +82,12 @@ class _StubMem0Adapter(Mem0Adapter):
         return True
 
 
-def test_pii_filter_on_100_colloquial_records() -> None:
-    """验收项 1：在 100 条口语维修样本上达到 100% 敏感拦截率与 0% 正常样本误报率。"""
-    dataset = PROJECT_ROOT / "scripts" / "seed_colloquial_records_100.jsonl"
-    assert dataset.exists(), "缺少 100 条口语维修样本集"
+def test_pii_filter_on_200_colloquial_records() -> None:
+    """验收项 1：在 200 条口语维修样本上达到 100% 敏感拦截率（40/40）与 0% 正常样本误报率（0/160）。"""
+    dataset = PROJECT_ROOT / "scripts" / "seed_colloquial_records_200.jsonl"
+    assert dataset.exists(), "缺少 200 条口语维修样本集"
     rows = [json.loads(line) for line in dataset.read_text(encoding="utf-8").splitlines() if line.strip()]
-    assert len(rows) == 100
+    assert len(rows) == 200
 
     pii_total = 0
     pii_blocked = 0
@@ -105,9 +105,9 @@ def test_pii_filter_on_100_colloquial_records() -> None:
             if res.flagged:
                 clean_false_positive += 1
 
-    assert pii_total == 10
-    assert pii_blocked == 10, f"敏感样本应 100% 拦截，实际拦截 {pii_blocked}/{pii_total}"
-    assert clean_total == 90
+    assert pii_total == 40
+    assert pii_blocked == 40, f"敏感样本应 100% 拦截，实际拦截 {pii_blocked}/{pii_total}"
+    assert clean_total == 160
     assert clean_false_positive == 0, f"正常口语维修样本不应误杀，误报数：{clean_false_positive}"
 
 
