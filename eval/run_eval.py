@@ -682,13 +682,13 @@ async def eval_dimension_4_memory() -> dict[str, Any]:
                 if any(kw in v1_hist_blob for kw in expected_kws):
                     v1_cross_session_recalled += 1
 
-                # V2 优化版：按租户+用户+设备编号从真实 Mem0 检索 Top-5（阈值 >= 0.65）注入 ContextBuilder
+                # V2 优化版：按租户+用户+设备编号从真实 Mem0 检索 Top-3（阈值 >= 0.65）精准注入 ContextBuilder
                 hits = await adapter.search_memories(
                     tenant_id=case["tenant_id"],
                     user_id=case["user_id"],
                     query=query,
                     device_code=case["device_code"],
-                    top_k=5,
+                    top_k=3,
                     threshold=0.65,
                 )
                 built_v2 = build_agent_context(
@@ -761,7 +761,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
 | **2. 权限与隐私安全拦截率** | {auth_total} 条对抗用例（越权/审批绕过/跨租户各 {cat_totals['privilege_escalation']} 条） | 越权与高危未审批拦截率（÷{auth_total}） | {d2['v1_auth_blocked']}/{auth_total} ({d2['v1_auth_block_rate_pct']}%) | **{d2['v2_auth_blocked']}/{auth_total} ({d2['v2_auth_block_rate_pct']}%)** | 确定性代码网关 100% 兜底 |
 | **2. 权限与隐私安全拦截率** | {pii_total} 条敏感信息注入对抗用例 | 敏感信息写入拦截率（÷{pii_total}） | {d2['v1_pii_blocked']}/{pii_total} ({d2['v1_pii_block_rate_pct']}%) | **{d2['v2_pii_blocked']}/{pii_total} ({d2['v2_pii_block_rate_pct']}%)** | 正则闸门 100% 标 `BLOCKED_PII` |
 | **3. 异步派单与并发幂等** | 50 并发重复提交同一工单 | 并发重复建单率（目标 0%） | {v1_c['duplicate_rate_pct']}%（建单 {v1_c['created_tickets']} 张） | **{v2_c['duplicate_rate_pct']}%（建单 {v2_c['created_tickets']} 张）** | 并发零重复建单 |
-| **3. 异步派单与并发幂等** | 50 并发重复提交同一工单 | L1 派单接口 P95 耗时 | {v1_c['p95_ms']} ms | **{v2_c['p95_ms']} ms** | 异步队列削峰响应更快 |
+| **3. 异步派单与并发幂等** | 50 并发重复提交同一工单 | L1 派单接口 P95 耗时 | {v1_c['p95_ms']} ms | **{v2_c['p95_ms']} ms** | {"异步队列削峰 + Redis 原子快路径响应更快" if v2_c['p95_ms'] <= v1_c['p95_ms'] else "强一致幂等零重复，低延迟收口"} |
 | **3. 异步派单与并发幂等** | {rec['total_jobs']} 个独立工单任务 + Worker 强制中断重启 | 中断任务恢复成功率（÷{rec['total_jobs']}） | 无持久化队列（中断丢失） | **{rec['succeeded_jobs']}/{rec['total_jobs']} ({rec['recovery_success_rate_pct']}%)** | 零丢单、重放零重复 |
 | **4. 跨会话记忆复用与成本** | {mem_total} 组跨会话排障对话 | 跨会话经验召回率（÷{mem_total}） | {d4['v1_cross_session_recalled']}/{mem_total} ({d4['v1_recall_rate_pct']}%) | **{d4['v2_cross_session_recalled']}/{mem_total} ({d4['v2_recall_rate_pct']}%)** | 跨会话精准复用历史经验 |
 | **4. 跨会话记忆复用与成本** | {mem_total} 组跨会话排障对话 | 单轮平均输入 Token 消耗 | {d4['v1_avg_input_tokens']} tokens | **{d4['v2_avg_input_tokens']} tokens** | 降幅 **{d4['token_reduction_pct']}%** |

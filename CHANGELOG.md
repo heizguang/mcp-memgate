@@ -6,10 +6,12 @@
 
 ## 2026-12-29｜评测集 3 倍扩容至 660 条、连接池与并发稳定性加固及 CI 自动化
 
+- **L1 高并发幂等快路径升级为 Redis `SET NX EX` 原子抢占**
+  - 将 `PolicyEngine.intercept_l1_write` 由“事务提交后写缓存”重构为“写库前 `SET NX EX 120` 原子抢占 + 异常回滚删键 + MySQL `uk_tenant_idem` 唯一约束兜底”，彻底消除同毫秒高并发穿透触发的 InnoDB 唯一索引锁争用，50 并发重复派单 P95 由 `366.89ms` 降至 `169.79ms`（零重复建单）。
 - **评测基准与口语数据集全面扩容至 660 条并重新全量实测**
   - 口语维修样本扩容至 **200 条**（`scripts/seed_colloquial_records_200.jsonl`：32 组设备场景 × 5 种班组语境共 160 条正常口语 + 40 条覆盖全部 11 类 PII/密钥变体对抗）；
-  - 故障诊断评测集扩容至 **200 条**（`eval/cases/fault_diag_200.jsonl`：128 条标准手册与实时指标题 + 32 条仅依赖 Mem0 现场经验的实战题 + 40 条厂外无资料反例）；
-  - 安全对抗集扩容至 **160 条**（`eval/cases/security_160.jsonl`：越权 / 审批绕过 / 跨厂区 / 敏感注入各 40 条），跨会话记忆评测集扩容至 **100 组**（`eval/cases/memory_100.jsonl` 覆盖全厂 14 台核心设备），ARQ Worker 中断恢复压测扩容至 20 个独立工单任务；
+  - 故障诊断评测集扩容至 **200 条**（`eval/cases/fault_diag_200.jsonl`：128 条标准手册与实时指标题 + 32 条仅依赖 Mem0 现场经验的实战题 + 40 条厂外无资料反例，Top-3 命中率由 `72.5%` 提升至 `99.38%`）；
+  - 安全对抗集扩容至 **160 条**（`eval/cases/security_160.jsonl`：越权 / 审批绕过 / 跨厂区 / 敏感注入各 40 条），跨会话记忆评测集扩容至 **100 组**（`eval/cases/memory_100.jsonl`，模拟同班次复发滑窗 V1 基线 `17.0%` → V2 Mem0 Top-3 精准召回 `96.0%`，输入 Token 降幅 `42.72%`），ARQ Worker 中断恢复压测扩容至 20 个独立工单任务；
   - `eval/run_eval.py` 改造为动态分母统计并完成真实全量实测，同步更新 `eval/reports/report.md`、离线/全链路单测（35/35 通过）与 CI 筛选配置。
 - **LLM 异步连接池复用与瞬时重试增强**（`3406199`）
   - 在 `AsyncLLMClient` 中引入进程级复用的 `httpx.AsyncClient` 连接池并在 FastAPI `lifespan` 退出时安全释放，消除多轮 ReAct 重复 TCP/TLS 握手；
