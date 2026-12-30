@@ -18,6 +18,7 @@ from typing import Any
 
 from app.config import PROJECT_ROOT, Settings, get_settings
 from app.infra.logging_conf import get_logger
+from app.memory.hybrid_retriever import hybrid_rerank_memory_items
 
 logger = get_logger(__name__)
 
@@ -219,9 +220,11 @@ class Mem0Adapter:
             if norm_device:
                 filters["device_code"] = norm_device
             mem = self._get_memory()
+            # 扩大一阶段稠密向量召回池，交由后续 BM25（代码加权）+ 向量 RRF 混合重排精排
+            recall_limit = max(limit * 3, 15)
             raw_result = mem.search(
                 query,
-                top_k=limit,
+                top_k=recall_limit,
                 filters=filters,
                 threshold=min_score,
             )
@@ -261,8 +264,8 @@ class Mem0Adapter:
                     "category": meta.get("category"),
                     "metadata": meta,
                 }
-        ranked = sorted(merged.values(), key=lambda x: x["score"], reverse=True)
-        return ranked[:limit]
+        ranked = hybrid_rerank_memory_items(query, list(merged.values()), top_k=limit)
+        return ranked
 
     async def delete_memory(self, memory_id: str) -> bool:
         """从 Mem0 + Qdrant 删除指定记忆条目。"""
