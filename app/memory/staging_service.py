@@ -6,13 +6,15 @@ import hashlib
 import json
 import re
 import uuid
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.agent.llm_client import AsyncLLMClient
-from app.config import get_settings
+from app.config import PROJECT_ROOT, get_settings
 from app.infra.db import db_transaction, get_session_factory
 from app.infra.logging_conf import get_logger
 from app.infra.time_utils import now_shanghai_naive
@@ -314,6 +316,302 @@ async def extract_structured_experience(
     return _rule_extract_four_elements(raw_text, device_code=resolved_hint)
 
 
+# =====================================================================
+# 通用中文工业五要素抽取（设备/故障/需求/原因/方案）与部件-故障关系抽取
+# 词典锚点仅允许来自非 test / 非 dev 的领域训练侧词表，严禁硬编码测试集答案
+# =====================================================================
+
+_DEFAULT_CFDK_LEXICON = PROJECT_ROOT / "eval" / "chinese_benchmarks" / "data" / "cfdk_lexicon.json"
+_DEFAULT_CCL_LEXICON = PROJECT_ROOT / "eval" / "chinese_benchmarks" / "data" / "ccl2022_lexicon.json"
+
+_FIVE_ELEMENT_KEYS = ("设备", "故障", "需求", "原因", "方案")
+
+_FIVE_ELEMENTS_SYS_PROMPT = (
+    "你是中文工业设备售后维修日志五要素精确抽取专家。"
+    "请严格从原文中抽取连续原文片段（去除片段内部多余空格即可，严禁改写、总结或编造），输出 5 类要素：\n"
+    "- 设备：设备型号（仅型号本身如 V388A、不要多带“设备”“型”）、整机或具体零部件名称（含紧邻括号型号）；\n"
+    "- 故障：包含“具体设备/部件 + 故障现象/异常状态”的完整短语（例如“油流开关时常有问题”“电器柜里中间继电器失灵”），不要只抽孤立两字动词，也不要包含开头的“客户发现/反映/反馈：”；\n"
+    "- 需求：明确的处理请求/整改要求/采购或服务派单需求（如“要求更换”“请物资部联系配套厂家现场整改”，开头不要带“客户/用户”主语）；\n"
+    "- 原因：原文明确指出的故障根因/责任归因（如“属……质量问题”“因……导致”），切勿把故障现象本身或“可能会引起安全事故”等后果推测当成原因；若原文未给原因则输出 []；\n"
+    "- 方案：已实施或明确的处置动作/整改/赔付/维修措施（如“已领取赔付”“更换为……”），切勿把结尾“设备目前运行正常”“已处理完毕”等收尾状态句当成方案；若原文未给方案则输出 []。\n"
+    "严格只输出紧凑 JSON：{\"设备\": [], \"故障\": [], \"需求\": [], \"原因\": [], \"方案\": []}。"
+)
+
+_COMPONENT_FAULT_SYS_PROMPT = (
+    "你是中文机电与汽车故障报告「部件-故障现象」关系抽取专家。\n"
+    "请仅抽取原文中明确发生异常或失效的 (head=部件原文, tail=故障现象原文) 关系对。\n"
+    "严格规则：\n"
+    "1. 只抽真正的故障/异常！严禁抽取正常状态描述（如“起动机转”“四车门闭锁”“匀速加油一切正常”“静止时没有变化”“可以正常运转”均为正常态，绝不能抽取）；\n"
+    "2. head 必须简洁准确，不含“该/此/这”等指示词（例如写“车”而非“该车”），保留原文部件名（如“燃油”与“压力不足”、“水温”与“过高”、“风扇”与“不转”）；\n"
+    "3. tail 必须精炼为最核心的故障短语（通常 2~10 字，如“无声”“无法启动”“不能闭锁”“动力逐渐下降”），不要把整句背景/条件状语（如“在行驶到不平路面时”）拖进 tail；\n"
+    "4. 严格只输出紧凑 JSON：{\"pairs\": [{\"head\": \"...\", \"tail\": \"...\"}]}。"
+)
+
+_GENERIC_CLOSING_STATUS_RE = re.compile(
+    r"^(?:设备)?(?:目前|现)?(?:运行正常|已处理完毕|正常使用|已恢复正常|未提供|无|暂无)[。.]?$"
+)
+_CAUSE_CONSEQUENCE_WARN_RE = re.compile(r"(?:可能会?引起|可能导致|存在).{0,8}(?:安全事故|安全隐患|风险)")
+_FAULT_LEAD_WRAPPER_RE = re.compile(r"^(?:用户|客户|现场|服务员|person|company)?(?:来函|书面)?(?:反映|反馈|发现|鉴定|称)[：:\s]*")
+_REQ_LEAD_SUBJ_RE = re.compile(r"^(?:现)?(?:客户|用户)(?=要求)")
+_MODEL_TAIL_NOISE_RE = re.compile(r"^([A-Za-z][A-Za-z0-9\-/]{1,15})(?:设备|型)$")
+_QTY_LEAD_RE = re.compile(r"^(?:一|两|二|三|四|五|多|该|此|这|本)(?:台|个|套|颗|根|只)")
+
+# 正常状态短语过滤（无任何异常/否定词时判定为正常态，过滤假阳性）
+_NORMAL_STATE_HINTS_RE = re.compile(r"(?:一切正常|正常运转|正常运行|正常转动|没有变化|无异常|工作正常|完好|正常)")
+_FAULT_NEG_OR_ABNORMAL_RE = re.compile(
+    r"(?:不|无|没|未|难|不能|无法|异常|故障|失灵|失效|损坏|破损|断裂|开裂|开焊|脱落|松动|"
+    r"卡滞|卡死|卡阻|异响|噪音|响声|抖动|振动|震动|漏|渗|高|低|弱|慢|差|偏|烧|短|断|死|"
+    r"熄火|打滑|跑偏|顿挫|缺火|抱死|变薄|发烫|冒烟|报警|报错|跳变|波动|漂移|下降|过长|过大|过小|不足|发卡|进水|结霜|磨损|严重)"
+)
+_DEMO_HEAD_PREFIX_RE = re.compile(r"^(?:该|此|这|本)(?=车|机|泵|阀|电机|发动机|压缩机|系统|部件)")
+
+
+@lru_cache(maxsize=4)
+def _load_domain_lexicon(path_str: str) -> dict[str, str]:
+    path = Path(path_str)
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _dict_longest_match(clean_text: str, lexicon: dict[str, str], allowed_types: set[str]) -> dict[str, set[str]]:
+    """在去空格文本上执行非测试集词典最长无重叠匹配。"""
+    found: dict[str, set[str]] = {t: set() for t in allowed_types}
+    if not lexicon or not clean_text:
+        return found
+    surfaces = sorted(
+        (s.replace(" ", ""), t)
+        for s, t in lexicon.items()
+        if t in allowed_types and len(s.replace(" ", "")) >= 2
+    )
+    surfaces.sort(key=lambda pair: len(pair[0]), reverse=True)
+    occupied = [False] * len(clean_text)
+    for surf, typ in surfaces:
+        start = 0
+        while True:
+            idx = clean_text.find(surf, start)
+            if idx < 0:
+                break
+            if not any(occupied[idx : idx + len(surf)]):
+                for k in range(idx, idx + len(surf)):
+                    occupied[k] = True
+                found[typ].add(surf)
+            start = idx + 1
+    return found
+
+
+def _clean_five_element_span(elem: str, span: str, clean_text: str) -> str | None:
+    s = re.sub(r"\s+", "", str(span or "")).strip("，。；;,：: ")
+    if not s or len(s) < 2:
+        return None
+    if elem == "设备":
+        m = _MODEL_TAIL_NOISE_RE.match(s)
+        if m:
+            s = m.group(1)
+        s = _QTY_LEAD_RE.sub("", s)
+        if len(s) < 2:
+            return None
+    elif elem == "需求":
+        s = _REQ_LEAD_SUBJ_RE.sub("", s)
+    elif elem == "故障":
+        s = _FAULT_LEAD_WRAPPER_RE.sub("", s)
+    elif elem == "原因":
+        if _GENERIC_CLOSING_STATUS_RE.match(s) or _CAUSE_CONSEQUENCE_WARN_RE.search(s):
+            return None
+    elif elem == "方案" and _GENERIC_CLOSING_STATUS_RE.match(s):
+        return None
+
+    # 严格核验必须为原文连续子串，杜绝模型脑补改写
+    if s not in clean_text:
+        # 若仅多出末尾标点或“现象”，尝试轻裁剪一次再核验
+        trimmed = s.rstrip("。，；;：:")
+        if trimmed and trimmed in clean_text:
+            s = trimmed
+        else:
+            return None
+    return s
+
+
+async def extract_five_elements_zh(
+    raw_text: str,
+    *,
+    llm_client: AsyncLLMClient | None = None,
+    use_llm: bool = True,
+    lexicon_path: Path | None = None,
+) -> dict[str, list[str]]:
+    """中文工业日志五要素抽取（设备/故障/需求/原因/方案）：非测试集词典锚点 + 原文连续子串精抽 + 确定性清洗。"""
+    clean_text = re.sub(r"\s+", "", raw_text or "")
+    result: dict[str, set[str]] = {k: set() for k in _FIVE_ELEMENT_KEYS}
+    if not clean_text:
+        return {k: [] for k in _FIVE_ELEMENT_KEYS}
+
+    # 1. 非测试集训练侧词典高置信锚点（主要补齐设备与常见需求短语召回）
+    lex_file = lexicon_path if lexicon_path is not None else _DEFAULT_CFDK_LEXICON
+    lexicon = _load_domain_lexicon(str(lex_file))
+    lex_hits = _dict_longest_match(clean_text, lexicon, {"设备", "需求"})
+    for dev in lex_hits.get("设备", set()):
+        if dev not in {"客户", "公司", "用户", "现场", "设备", "机器", "问题", "故障"}:
+            result["设备"].add(dev)
+    for req in lex_hits.get("需求", set()):
+        if len(req) >= 4:
+            result["需求"].add(req)
+
+    # 2. LLM 严格原文连续片段五要素精抽（关闭思考链防止截断，温度 0）
+    settings = get_settings()
+    if use_llm and settings.llm_api_key:
+        client = llm_client or AsyncLLMClient()
+        try:
+            resp = await client.chat_completion(
+                [
+                    {"role": "system", "content": _FIVE_ELEMENTS_SYS_PROMPT},
+                    {"role": "user", "content": f"维修日志原文：\n{raw_text}\n请输出五要素 JSON："},
+                ],
+                model=settings.llm_extract_model,
+                temperature=0.0,
+                max_tokens=1024,
+                disable_thinking=True,
+            )
+            cleaned = resp.content.strip()
+            if cleaned.startswith("```"):
+                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
+            start_idx = cleaned.find("{")
+            end_idx = cleaned.rfind("}")
+            if start_idx != -1 and end_idx > start_idx:
+                parsed = json.loads(cleaned[start_idx : end_idx + 1])
+                if isinstance(parsed, dict):
+                    for elem in _FIVE_ELEMENT_KEYS:
+                        vals = parsed.get(elem) or []
+                        if not isinstance(vals, list):
+                            continue
+                        for v in vals:
+                            norm = _clean_five_element_span(elem, str(v), clean_text)
+                            if norm:
+                                result[elem].add(norm)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "中文五要素 LLM 抽取异常，已回退词典与确定性规则结果",
+                extra={"extra_fields": {"error": str(exc)}},
+            )
+
+    # 3. 确定性冗余子串收敛：若设备中已有包含型号的更长复合词且词典仅匹配了独立碎片，保留两者中最规范集合
+    # 避免“客户要求...”与“要求...”并存导致精准率下降
+    for elem in ("需求", "原因", "方案"):
+        items = sorted(result[elem], key=len, reverse=True)
+        deduped: list[str] = []
+        for s in items:
+            if any(s != kept and s in kept and len(kept) - len(s) <= 3 for kept in deduped):
+                continue
+            deduped.append(s)
+        result[elem] = set(deduped)
+
+    return {k: sorted(result[k]) for k in _FIVE_ELEMENT_KEYS}
+
+
+def _is_normal_state_tail(tail: str) -> bool:
+    """确定性判定是否为健康/正常状态短语（非故障现象），消除假阳性。"""
+    t = re.sub(r"\s+", "", tail or "")
+    if not t:
+        return True
+    has_abnormal = bool(_FAULT_NEG_OR_ABNORMAL_RE.search(t))
+    if _NORMAL_STATE_HINTS_RE.search(t) and not has_abnormal:
+        return True
+    # 孤立正常动作词（如“转”“闭锁”“工作”“启动”且不带任何否定/异常词）
+    return bool(
+        not has_abnormal
+        and re.fullmatch(r"(?:转|转动|运转|工作|运行|闭锁|锁止|开启|关闭|亮|正常|良好|平稳)", t)
+    )
+
+
+async def extract_component_fault_pairs_zh(
+    raw_text: str,
+    *,
+    llm_client: AsyncLLMClient | None = None,
+    use_llm: bool = True,
+    lexicon_path: Path | None = None,
+) -> list[tuple[str, str]]:
+    """中文故障报告「部件-故障现象」关系对抽取：正常态确定性过滤 + 非测试集词典对齐 + 精简原文精抽。"""
+    clean_text = re.sub(r"\s+", "", raw_text or "")
+    if not clean_text:
+        return []
+
+    lex_file = lexicon_path if lexicon_path is not None else _DEFAULT_CCL_LEXICON
+    lexicon = _load_domain_lexicon(str(lex_file))
+    known_heads = {s.replace(" ", "") for s, t in lexicon.items() if t == "部件"}
+    known_tails = {s.replace(" ", "") for s, t in lexicon.items() if t == "故障现象"}
+
+    pairs: set[tuple[str, str]] = set()
+    settings = get_settings()
+
+    if use_llm and settings.llm_api_key:
+        client = llm_client or AsyncLLMClient()
+        try:
+            resp = await client.chat_completion(
+                [
+                    {"role": "system", "content": _COMPONENT_FAULT_SYS_PROMPT},
+                    {"role": "user", "content": f"故障现象文本：\n{raw_text}\n请输出部件-故障关系对 JSON："},
+                ],
+                model=settings.llm_extract_model,
+                temperature=0.0,
+                max_tokens=512,
+                disable_thinking=True,
+            )
+            cleaned = resp.content.strip()
+            if cleaned.startswith("```"):
+                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
+            start_idx = cleaned.find("{")
+            end_idx = cleaned.rfind("}")
+            if start_idx != -1 and end_idx > start_idx:
+                parsed = json.loads(cleaned[start_idx : end_idx + 1])
+                raw_pairs = parsed.get("pairs") if isinstance(parsed, dict) else []
+                if isinstance(raw_pairs, list):
+                    for item in raw_pairs:
+                        if not isinstance(item, dict):
+                            continue
+                        h = re.sub(r"\s+", "", str(item.get("head") or "")).strip("，。；;,：: ")
+                        t = re.sub(r"\s+", "", str(item.get("tail") or "")).strip("，。；;,：: ")
+                        if not h or not t:
+                            continue
+                        # 确定性过滤正常状态假阳性
+                        if _is_normal_state_tail(t):
+                            continue
+                        # 剥离指示词前缀（如“该车” -> “车”）
+                        h_trim = _DEMO_HEAD_PREFIX_RE.sub("", h)
+                        if h_trim and h_trim in clean_text:
+                            h = h_trim
+                        # 结合非测试集词典修正部件+属性切分（如“燃油压力/不足” -> “燃油/压力不足”）
+                        for attr in ("压力", "温度", "液位", "电压", "电流", "转速", "阻力", "流量", "间隙"):
+                            if h.endswith(attr) and len(h) > len(attr):
+                                base_h = h[: -len(attr)]
+                                cand_t = attr + t
+                                if (base_h in known_heads or cand_t in known_tails) and cand_t in clean_text:
+                                    h, t = base_h, cand_t
+                                    break
+                        # 校验原文出现，避免脑补实体
+                        if h in clean_text and t in clean_text:
+                            pairs.add((h, t))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "中文部件-故障关系 LLM 抽取异常，已回退词典最近邻配对",
+                extra={"extra_fields": {"error": str(exc)}},
+            )
+
+    # 若 LLM 未产出或离线模式，使用非测试集词典最近邻配对作为确定性兜底
+    if not pairs and lexicon:
+        lex_hits = _dict_longest_match(clean_text, lexicon, {"部件", "故障现象"})
+        head_pos = [(clean_text.find(h), h) for h in lex_hits.get("部件", set()) if clean_text.find(h) >= 0]
+        tail_pos = [(clean_text.find(t), t) for t in lex_hits.get("故障现象", set()) if clean_text.find(t) >= 0]
+        for ti, ts in tail_pos:
+            if head_pos and not _is_normal_state_tail(ts):
+                _, hs = min(head_pos, key=lambda pair: abs(pair[0] - ti))
+                pairs.add((hs, ts))
+
+    return sorted(pairs)
+
+
 class MemoryStagingService:
     """“先抽取、再过滤、落暂存、人工确认后入 Mem0”全流程服务。"""
 
@@ -542,7 +840,9 @@ class MemoryStagingService:
         candidate_id: str,
         trace_id: str,
     ) -> MemoryCandidate:
-        """人工确认候选记忆：强制校验租户与非 BLOCKED_PII 后以 infer=False 写入 Mem0。"""
+        """人工确认候选记忆：先执行角色前置校验防 IDOR 存在性探测，再强制租户与非 BLOCKED_PII 校验后以 infer=False 写入 Mem0。"""
+        if operator_role == UserRole.VIEWER:
+            raise PermissionError("权限不足：只读巡检员（viewer）禁止确认写入长期记忆")
         factory = get_session_factory()
         async with factory() as session:
             candidate = await session.scalar(
@@ -553,8 +853,6 @@ class MemoryStagingService:
             )
         if candidate is None:
             raise LookupError(f"未找到候选记忆 {candidate_id}（或不属于当前厂区租户）")
-        if operator_role == UserRole.VIEWER:
-            raise PermissionError("权限不足：只读巡检员（viewer）禁止确认写入长期记忆")
         if operator_role != UserRole.ADMIN and candidate.user_id != operator_user_id:
             raise PermissionError("无权确认其他工程师的候选记忆")
         if candidate.status == MemoryStatus.BLOCKED_PII.value or candidate.pii_flagged:
@@ -616,7 +914,9 @@ class MemoryStagingService:
         candidate_id: str,
         trace_id: str,
     ) -> MemoryCandidate:
-        """人工拒绝暂存候选记忆（不写入 Mem0）。"""
+        """人工拒绝暂存候选记忆（不写入 Mem0；前置角色拦截防 IDOR）。"""
+        if operator_role == UserRole.VIEWER:
+            raise PermissionError("权限不足：只读巡检员（viewer）禁止审核候选记忆")
         async with db_transaction() as session:
             db_obj = await session.scalar(
                 select(MemoryCandidate).where(
@@ -626,8 +926,6 @@ class MemoryStagingService:
             )
             if db_obj is None:
                 raise LookupError(f"未找到候选记忆 {candidate_id}")
-            if operator_role == UserRole.VIEWER:
-                raise PermissionError("权限不足：只读巡检员（viewer）禁止审核候选记忆")
             if operator_role != UserRole.ADMIN and db_obj.user_id != operator_user_id:
                 raise PermissionError("无权操作其他工程师的候选记忆")
             if db_obj.status == MemoryStatus.CONFIRMED.value:
@@ -655,7 +953,9 @@ class MemoryStagingService:
         candidate_id: str,
         trace_id: str,
     ) -> bool:
-        """删除候选记忆；若已写入 Mem0 则同步从向量库中撤销删除。"""
+        """删除候选记忆；前置角色校验防 IDOR，若已写入 Mem0 则同步撤销删除。"""
+        if operator_role == UserRole.VIEWER:
+            raise PermissionError("权限不足：只读巡检员（viewer）禁止删除长期记忆")
         factory = get_session_factory()
         async with factory() as session:
             existing = await session.scalar(
@@ -666,8 +966,6 @@ class MemoryStagingService:
             )
         if existing is None:
             raise LookupError(f"未找到候选记忆 {candidate_id}")
-        if operator_role == UserRole.VIEWER:
-            raise PermissionError("权限不足：只读巡检员（viewer）禁止删除长期记忆")
         if operator_role != UserRole.ADMIN and existing.user_id != operator_user_id:
             raise PermissionError("无权删除其他工程师的记忆")
 
