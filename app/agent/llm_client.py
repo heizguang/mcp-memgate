@@ -131,6 +131,7 @@ class AsyncLLMClient:
         temperature: float = 0.2,
         max_tokens: int = 2048,
         response_format: dict[str, Any] | None = None,
+        disable_thinking: bool = False,
     ) -> LLMResponse:
         """发起非流式对话/工具决策推理请求（复用连接池 + 429/5xx/网络异常指数退避重试）。"""
         payload: dict[str, Any] = {
@@ -144,6 +145,8 @@ class AsyncLLMClient:
             payload["tool_choice"] = "auto"
         if response_format is not None:
             payload["response_format"] = response_format
+        if disable_thinking:
+            payload["thinking"] = {"type": "disabled"}
 
         client = self._get_client()
         data: dict[str, Any] = {}
@@ -209,6 +212,7 @@ class AsyncLLMClient:
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.2,
         max_tokens: int = 2048,
+        disable_thinking: bool = False,
     ) -> AsyncIterator[dict[str, Any]]:
         """发起流式推理，按块产出 thinking / token / final（首包前支持瞬时故障退避重试）。"""
         payload: dict[str, Any] = {
@@ -221,6 +225,8 @@ class AsyncLLMClient:
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+        if disable_thinking:
+            payload["thinking"] = {"type": "disabled"}
 
         client = self._get_client()
 

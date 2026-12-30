@@ -101,12 +101,18 @@ class IndustrialAgentLoop:
         session_store: ShortTermSessionStore | None = None,
         mcp_client: MCPGatewayClient | None = None,
         enable_async_memory_extract: bool = True,
+        disable_thinking: bool = False,
+        temperature: float = 0.2,
+        token_budget: int | None = None,
     ) -> None:
         self._llm = llm_client or AsyncLLMClient()
         self._mem0 = mem0_adapter or get_mem0_adapter()
         self._session_store = session_store or ShortTermSessionStore()
         self._mcp_client = mcp_client
         self._enable_async_memory_extract = enable_async_memory_extract
+        self._disable_thinking = disable_thinking
+        self._temperature = temperature
+        self._token_budget = token_budget
 
     async def run_stream(
         self,
@@ -217,6 +223,7 @@ class IndustrialAgentLoop:
             device_code=resolved_device,
             long_term_memories=long_memories,
             short_term_history=short_history,
+            token_budget=self._token_budget,
         )
         messages: list[dict[str, Any]] = list(built.messages)
 
@@ -245,11 +252,16 @@ class IndustrialAgentLoop:
         for turn in range(1, max_turns + 1):
             round_response: LLMResponse | None = None
             try:
+                stream_kwargs: dict[str, Any] = {
+                    "tools": openai_tools or None,
+                    "temperature": self._temperature,
+                    "max_tokens": 2048,
+                }
+                if self._disable_thinking:
+                    stream_kwargs["disable_thinking"] = True
                 async for chunk in self._llm.stream_chat_completion(
                     messages,
-                    tools=openai_tools or None,
-                    temperature=0.2,
-                    max_tokens=2048,
+                    **stream_kwargs,
                 ):
                     ctype = chunk["type"]
                     if ctype == "thinking":

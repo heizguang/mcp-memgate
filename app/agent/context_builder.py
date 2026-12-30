@@ -109,8 +109,9 @@ def build_agent_context(
     if device_code:
         system_parts.append(f"\n【当前会话关联设备编号】：{device_code.strip().upper()}")
 
-    # 2. 注入 Mem0 召回的长期排障经验（受 30% 预算上限约束）
-    memory_budget = int(budget * 0.30)
+    # 2. 注入 Mem0 召回的长期排障经验（有短期历史时 30% 上限；无短期历史时动态放宽至 65% 防长候选腰斩）
+    mem_ratio = 0.65 if not short_term_history else 0.30
+    memory_budget = int(budget * mem_ratio)
     used_mem_tokens = 0
     included_memories: list[str] = []
     for idx, item in enumerate(long_term_memories, start=1):
