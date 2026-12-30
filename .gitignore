@@ -27,6 +27,9 @@ build/
 *.rdb
 *.aof
 
+# 本地内部中文外部评测包（含第三方仅内部评测数据源、压缩包与大体积向量缓存，保留本地不入公库）
+eval/chinese_benchmarks/
+
 # 前端 Vue 依赖与构建产物（源码与锁文件入库，node_modules 与 dist 本地/CI 构建）
 frontend/node_modules/
 frontend/dist/
